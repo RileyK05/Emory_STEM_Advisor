@@ -2121,6 +2121,22 @@ def test_a_degree_finds_the_same_subject_under_its_other_degree(title, kind, deg
     assert {p.title for p in other_degrees(pin(title, kind, degree), catalog)} == others
 
 
+def test_a_program_finds_the_neighbours_that_name_its_courses(db, collection, tmp_path):
+    from app.generation.research_tools import related_programs
+
+    _corpus_ids, scope, _store, _run_row = _run(db, collection, tmp_path)
+    pins = {pin.title: pin for pin in scope.programs.values()}
+    major, minor = pins["Computer Science (BS)"], pins["Computer Science (Minor)"]
+    # The minor names three of the major's courses, but it is the same subject...
+    assert related_programs(db, major, scope.programs.values()) == []
+    # ...under another subject's name it is a neighbour, with the courses they share.
+    neighbour = replace(minor, title="Data Science (Minor)")
+    assert related_programs(db, major, [major, neighbour]) == [
+        (neighbour, ["CS 170", "CS 370", "MATH 111"])]
+    # A program that shares none of them is not one.
+    assert related_programs(db, neighbour, [neighbour]) == []
+
+
 def test_a_program_question_gets_citable_requirement_lines(db, collection, tmp_path):
     from app.config import load_settings
     from app.generation.research_tools import CoursesInput, ResearchSession

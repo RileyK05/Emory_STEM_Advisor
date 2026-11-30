@@ -10,6 +10,7 @@ See docs/plans/question-router.md.
 
 from __future__ import annotations
 
+import json
 import re
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
@@ -402,6 +403,39 @@ def is_torn(question: str | None, route: Route | None = None) -> bool:
                              and bool(_TORN_KINDS & set(route.categories)))
 
 
+# The student asks for the pick itself: stop exploring and give it.
+WANTS_PICK = re.compile(
+    r"\b(?:just (?:tell|pick|choose|give)|what would you (?:do|pick|choose)|"
+    r"(?:pick|choose|decide) (?:one )?for me|stop asking|enough questions|"
+    r"your (?:pick|call|recommendation))\b", re.IGNORECASE)
+
+
+def still_deciding(question: str | None, history: str | None, route: Route | None = None) -> bool:
+    """The advisor asked a torn student a question last turn and this message answers it.
+
+    One answer rarely settles a direction, so the conversation stays open until
+    the advisor's own reply stops asking or the student asks for the pick. Read
+    from the turns history carries; a turn it dropped for space changes nothing.
+    """
+    if WANTS_PICK.search(question or "") or (
+            route is not None and route.distress not in {"calm", "steady"}):
+        return False
+    try:
+        turns = json.loads((history or "").split("\nExact referenced", 1)[0])["turns"]
+    except (ValueError, KeyError, TypeError):
+        return False
+    asked = False
+    for turn in sorted(turns, key=lambda turn: turn.get("sequence", 0)):
+        text = turn.get("text") or ""
+        if turn.get("role") == "user":
+            if text.strip() == (question or "").strip():
+                continue  # this turn itself
+            asked = TORN.search(text) is not None or asked and not WANTS_PICK.search(text)
+        elif asked:
+            asked = "?" in " ".join(text.split("\n\n")[-2:])
+    return asked
+
+
 def combined(route: Route, *, pins_place: bool = False, torn: bool = False) -> Policy:
     """Permissions and obligations add up across the route's kinds.
 
@@ -425,8 +459,10 @@ def combined(route: Route, *, pins_place: bool = False, torn: bool = False) -> P
     scopes = {POLICIES[k].search_kind for k in kinds if k not in {"smalltalk", "out_of_scope"}}
     return Policy(
         search_kind=next(iter(scopes)) if len(scopes) == 1 and not torn else None,
+        # Talking a direction through is conversation: two plain paragraphs, still
+        # with no number, course or rule in them.
         perspective_blocks=0 if lenient else
-        max([int(pins_place), *(POLICIES[k].perspective_blocks for k in kinds)]),
+        max([int(pins_place), 2 * int(torn), *(POLICIES[k].perspective_blocks for k in kinds)]),
         must_search=frozenset() if free else
         frozenset().union(*(POLICIES[k].must_search for k in kinds)),
         must_cite_kinds=frozenset() if free else

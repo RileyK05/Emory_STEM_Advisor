@@ -53,6 +53,7 @@ from app.generation.question_router import (
     only_out_of_scope,
     prefetch_searches,
     route_question,
+    still_deciding,
 )
 from app.generation.research_controller import (
     CONTEXT_TOO_LONG,
@@ -281,7 +282,7 @@ def _select_connection(conn, settings, body, workspace_key, profiles, runtime):
         raise HTTPException(503, "Research advising has no authorized tools-capable connection.") from exc
 
 
-def research_budget(settings, body, scope, route):
+def research_budget(settings, body, scope, route, history_context=None):
     """The research limits this turn gets, and its file turn if it is one.
 
     A file code builds from a named program: code reads the program before round
@@ -293,7 +294,8 @@ def research_budget(settings, body, scope, route):
                       [pin.title for pin in scope.programs.values()]))
     if file is not None:
         settings = file_budget(settings)
-    elif "choice" in route.categories or asks_for_advice(body.query) or is_torn(body.query):
+    elif ("choice" in route.categories or asks_for_advice(body.query) or is_torn(body.query)
+          or still_deciding(body.query, history_context, route)):
         settings = advice_budget(settings)
     return settings, file
 
@@ -322,11 +324,14 @@ def _enriched_artifact_references(conn, settings, workspace_key: str, body) -> l
     return enriched_refs
 
 
-def _apply_route(session, route, router_config, body, scope, file, replies) -> None:
+def _apply_route(session, route, router_config, body, scope, file, replies,
+                 history_context=None) -> None:
     """Give the session its route: the policy, the prefetched calls, the distress handling."""
     session.route = route
     session.route_policy = combined(route, pins_place=bool(places_in(body.query)),
-                                    torn=file is None and is_torn(body.query, route))
+                                    torn=file is None and (
+                                        is_torn(body.query, route)
+                                        or still_deciding(body.query, history_context, route)))
     session.prefetch = [("advisor_search", arguments) for arguments in
                         prefetch_searches(route, session.route_policy, router_config, body.query)]
     if file is not None:
@@ -423,7 +428,7 @@ def query_response(
         route = _routed(route_future, body.query)
     _record_route_call(conn, route, trace_id, settings,
                        int((time.perf_counter() - route_started) * 1000))
-    settings, file = research_budget(settings, body, scope, route)
+    settings, file = research_budget(settings, body, scope, route, history_context)
     settings = replace(settings,
         llm_max_output_tokens=settings.research_max_output_tokens,
         **research_sampling(settings))
@@ -452,7 +457,7 @@ def query_response(
     )
     store.record_action(run.run_id, action_kind="route", details=route.details())
     replies = load_support_replies()
-    _apply_route(session, route, router_config, body, scope, file, replies)
+    _apply_route(session, route, router_config, body, scope, file, replies, history_context)
     outcome = Retrieved([], RetrievalTrace(trace_id, collection_id, body.query,
                         normalize_query(body.query), config.version, settings.embedding_model_id,
                         False, ()))

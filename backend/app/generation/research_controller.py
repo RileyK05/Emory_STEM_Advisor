@@ -23,7 +23,12 @@ from app.generation.controller import (
     _validate_call,
     retry_transient,
 )
-from app.generation.question_router import is_torn, load_router_config, route_note
+from app.generation.question_router import (
+    is_torn,
+    load_router_config,
+    route_note,
+    still_deciding,
+)
 from app.generation.research_final import RESEARCH_PROMPT_VERSION
 from app.generation.research_tools import (
     COURSE_FACT_COURSES,
@@ -142,6 +147,7 @@ PROGRAMS AND COURSES
 - course_facts keeps what you read about each course across rounds, with its evidence_ids. Never reread a course it lists.
 - today is the real date in Atlanta and current_term the term it falls in. Use them to say whether a deadline, a term or an offering is past, current or upcoming, when a source gives its date; never invent a date no source gives.
 - Do not expand an acronym unless the source spells it out.
+- related_programs lists the majors and minors that name the most of the same courses as the program you read, with those courses. A student early in a subject may like a neighbour more: when they are unsure, name two or three of these, reading each one you describe.
 - other_degrees lists the same major under another degree. When the student named no degree, read it too, say in the first block that both exist with their hours, then give what they share and what differs.
 - special_course is a caveat the course needs: give it when you recommend or plan it.
 - offered_terms lists the Course Atlas terms that show a course, and terms_checked lists every term on file. A course missing from a checked term is not offered that term: say no in the first block, then name the terms it does run. offering_note, when present, is the checked Atlas result and outranks any catalog record, description or term pattern. A course it calls no longer offered is not a current option: never recommend it or plan around it, say so plainly even when the student names it, and give the newer course the program list or requisites show in its place. A requisite can still accept an old course as an alternative; that does not make it current. Organic chemistry at Emory is CHEM 202 and 203 with labs.
@@ -201,10 +207,22 @@ Research this much and no more:
 Reply in up to four blocks:
 1. A judgment citing what you read: what is actually true about their situation that they may not know (whether the two paths exclude each other, whether the worry holds up). Say it straight; do not repeat their message back to them.
 2. With two paths, a fact: how they fit together. Which courses count for both, and roughly how much one adds on top of the other.
-3. A fact: a path that joins their interests, if you read one. Leave this block out rather than name something you did not read.
+3. A fact: a path that joins their interests, if you read one, or two or three neighbours from related_programs that someone with their interest often has not considered. Leave this block out rather than name something no record gave you.
 4. A question block: one or two short questions whose answers would change your advice (what draws them to each side, what is behind the doubt, their year, what they have taken). Never ask what they already told you.
 Recommend no course and no program yet: recommended_course_codes stays empty. Use outcome=information and completeness=complete, because for now the options are the answer.
 If the student has in fact already told you what they want, here or earlier in the chat, ignore this section and commit to a pick."""
+
+# Appended on the turns after TORN_NOTE while the conversation is still open
+# (still_deciding): the student answered the advisor's question.
+DECIDING_NOTE = """
+THE STUDENT IS STILL DECIDING
+Last turn you asked this student a question and this message answers it. One answer rarely settles a direction, and a student who has taken one or two courses in a subject often cannot yet tell what they like about it. Keep the conversation open. This section overrides the rules above about committing to a pick and ending without a question.
+- Use what they just told you, and keep every interest they have named in this chat in play. Say which way their answer points and why, without calling it settled.
+- Widen before you narrow. Read the program their answer points to and look at its related_programs: name two or three neighbours they have not mentioned and what sets each apart, reading each one you describe. Search for one more if their answer names an interest the list misses.
+- Give one next step that tests the choice cheaply: a course that counts toward several of these programs. Cite the records that name it.
+- End with one question block that goes a level deeper than your last one: what they enjoy doing in the subject, the kind of work they picture, what they would hate. Never repeat a question they answered, and never ask more than two.
+- Keep it under 300 words. Do not list requirements they did not ask about.
+Commit to a pick only when their answers have settled it, they ask you to choose, or they have stopped answering your questions. Then follow GIVING ADVICE."""
 
 
 def _session_voice(session) -> tuple[str | None, VoiceLevel]:
@@ -219,10 +237,18 @@ def _session_voice(session) -> tuple[str | None, VoiceLevel]:
     return persona, level
 
 
-def _torn_turn(session) -> bool:
-    """A torn student on an advising turn that is not a file request."""
-    return (is_torn(getattr(session, "question", ""), getattr(session, "route", None))
-            and not getattr(session, "file_turn", None))
+def _open_note(session) -> str:
+    """The note for a student who is unsure of their direction, on a turn that is not a file request.
+
+    The first such message gets TORN_NOTE; once the advisor has asked and the
+    student has answered, DECIDING_NOTE keeps the conversation open.
+    """
+    if getattr(session, "file_turn", None):
+        return ""
+    question, route = getattr(session, "question", ""), getattr(session, "route", None)
+    if still_deciding(question, getattr(session, "history_context", None), route):
+        return DECIDING_NOTE
+    return TORN_NOTE if is_torn(question, route) else ""
 
 
 def _map_note(question: str | None) -> str:
@@ -262,7 +288,7 @@ def _system_prompt(session) -> str:
             + _map_note(getattr(session, "question", None))
             + voice_prompt(persona, level)
             + (route_note(route, load_router_config()) if route is not None else "")
-            + (TORN_NOTE if _torn_turn(session) else ""))
+            + _open_note(session))
 
 
 def _source_scope_notices(evidence):

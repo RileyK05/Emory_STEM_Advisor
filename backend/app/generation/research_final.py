@@ -103,9 +103,8 @@ _CONTACT_RE = re.compile(r"727-7450|\b988\b|727-6111|\b911\b|\bCAPS\b|"
 
 # Openers a model writes by habit. A person just says the thing.
 _LABEL_OPENER = re.compile(
-    r"^(?:(?:the |my |here(?:'|’)s the )?(?:short|quick|honest|simple|plain|real) "
-    r"(?:answer|version|read|truth|math|take|picture)|bottom line|my (?:read|take)|in short|"
-    r"tl;?dr|practically|hearing you|"
+    r"^(?:(?:the |my |here(?:'|’)s the )?(?:short|quick|honest|simple|plain|real) [a-z]+|"
+    r"bottom line|my (?:read|take|lean)|in short|tl;?dr|practically|hearing you|"
     r"here(?:'|’)s the (?:thing|deal|uncomfortable part|hard part)[^:.!?]{0,40}|"
     r"(?:here(?:'|’)s )?what i(?:'|’)?m? hear(?:d|ing)?(?: is)?)"
     r"(?:,[^:.!?]{0,30})?\s*:\s+", re.IGNORECASE)

@@ -589,6 +589,35 @@ def other_degrees(pin, programs) -> list:
             and _program_subject(other.title) == subject]
 
 
+RELATED_PROGRAMS = 6
+# Psychology (BS) names 131 courses and shares five with Mathematics (BA); a
+# neighbour shares a real part of its own list.
+_RELATED_MIN_SHARE = 0.15
+
+
+def related_programs(conn, pin, programs) -> list:
+    """Majors and minors that name the most of the same courses as this one.
+
+    Mathematics (BA) gives Economics and Mathematics, Applied Mathematics and
+    Statistics, Computer Science: the neighbours a student early in a subject may
+    like more. From the parsed requirement lines; one entry per subject.
+    """
+    by_id = {other.program_id: other for other in programs}
+    rows = conn.execute(queries.get("research_related_programs"), {
+        "program_id": pin.program_id, "program_ids": list(by_id)}).fetchall()
+    seen, found = {_program_subject(pin.title)}, []
+    for row in rows:
+        other = by_id[row["program_id"]]
+        subject = _program_subject(other.title)
+        if subject in seen or row["shared"] / row["total"] < _RELATED_MIN_SHARE:
+            continue
+        seen.add(subject)
+        found.append((other, list(row["codes"])))
+        if len(found) == RELATED_PROGRAMS:
+            break
+    return found
+
+
 _SMALL_TITLE_WORDS = {"and", "of", "the", "in", "for", "on", "with", "to"}
 
 
@@ -1141,10 +1170,16 @@ class ResearchSession:
             self.must_name_degrees |= {other.degree for other in others if other.degree}
             self.other_degree_titles.update(
                 {other.degree: _display_title(other.title) for other in others if other.degree})
+        related = [] if value.cursor else [
+            {"title": _display_title(other.title), "handle": self.handle("program", other.program_id),
+             "shared_courses": codes[:8]}
+            for other, codes in related_programs(self.conn, read.pin, self.scope.programs.values())]
+        self.conn.commit()
         return ResearchResult(data={"title": read.pin.title, "handle": value.handle,
             "binding_status": read.pin.binding_status,
             **({"renamed_subjects": renamed} if renamed else {}),
             **({"other_degrees": degrees} if degrees else {}),
+            **({"related_programs": related} if related else {}),
             **_source_metadata(self.scope.sources[read.pin.source_id]),
             "fields": {k: {"text": v.text, "evidence_ids": evidence(v),
                            "discovery_only": not v.cited} for k, v in read.fields.items()},

@@ -243,14 +243,53 @@ def test_a_torn_student_gets_options_and_a_question_not_a_verdict(question, kind
     policy = combined(route, torn=is_torn(question, route))
     if torn:
         assert not (policy.must_search or policy.must_cite_kinds or policy.search_kind)
+        assert policy.perspective_blocks == 2
+
+
+TORN_ASK = ("user", "my parents want premed but i like math more. idk what to do")
+ADVISOR_ASKED = ("assistant", "Pre-med is not a major.\n\nWhat draws you to medicine? What year are you?")
+ADVISOR_PICKED = ("assistant", "Start with the Mathematics BA.\n\nTake MATH 221 next.")
+
+
+@pytest.mark.parametrize(("turns", "message", "open_"), [
+    # The advisor asked and the student answered: the conversation stays open...
+    ([TORN_ASK, ADVISOR_ASKED], "mostly my parents. im a freshman", True),
+    ([TORN_ASK, ADVISOR_ASKED, ("user", "mostly my parents"), ADVISOR_ASKED], "proofs i guess", True),
+    # ...until the advisor's reply stops asking, or the student asks for the pick.
+    ([TORN_ASK, ADVISOR_PICKED], "ok and what about physics", False),
+    ([TORN_ASK, ADVISOR_ASKED], "just tell me what to pick", False),
+    # A question at the end of an ordinary lookup opens nothing.
+    ([("user", "what is cs 170"), ("assistant", "Intro CS.\n\nWant the prerequisites?")], "sure",
+     False),
+    ([], "mostly my parents. im a freshman", False),
+])
+def test_a_torn_conversation_stays_open_until_someone_closes_it(turns, message, open_):
+    import json
+    from types import SimpleNamespace
+
+    from app.generation.question_router import Route, still_deciding
+    from app.generation.research_controller import _system_prompt
+
+    history = json.dumps({"turns": [{"sequence": n, "role": role, "text": text}
+                                    for n, (role, text) in enumerate(turns, 1)]}
+                         ) + "\nExact referenced artifact revisions:\n[]"
+    route = Route(frozenset({"institutional"}), "model")
+    assert still_deciding(message, history, route) is open_
+    prompt = _system_prompt(SimpleNamespace(persona="dooley", route=route, question=message,
+                                            file_turn=None, history_context=history))
+    assert ("\nTHE STUDENT IS STILL DECIDING\n" in prompt) is open_
+    # A distress tier has its own reply.
+    assert not still_deciding(message, history, Route(frozenset({"institutional"}), "model",
+                                                      distress="check_in"))
 
 
 @pytest.mark.parametrize(("blocks", "unresolved", "texts"), [
     # A label a model opens with by habit is dropped; the sentence stays.
     ([("judgment", "Short answer: yes, take it.", ()), ("fact", "My honest read: it is hard.", ())],
      (), ["Yes, take it.", "It is hard."]),
-    ([("judgment", "Honest read, from what you said: it isn't dumb — it's common.", ())], (),
-     ["It isn't dumb, it's common."]),
+    ([("judgment", "Honest read, from what you said: it isn't dumb — it's common.", ()),
+      ("judgment", "My lean, not a ruling: look at both.", ())], (),
+     ["It isn't dumb, it's common.", "Look at both."]),
     # A heading for data is not a habit, and a pay range keeps its en dash.
     ([("fact", "Biology BA: 42 hours. Pay runs $60,000–$90,000.", ("e1",))], (),
      ["Biology BA: 42 hours. Pay runs $60,000–$90,000."]),
