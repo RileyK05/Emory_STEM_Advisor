@@ -29,6 +29,7 @@ from app.advising.research_store import (
     EvidenceLimit,
     InvalidResearchRecord,
     StateConflict,
+    WebPassage,
 )
 from app.advising.research_types import (
     MAX_DECISION_TEXT_BYTES,
@@ -63,6 +64,7 @@ from app.generation.research_final import (
     with_support_text,
 )
 from app.generation.student_request import completed_codes_written, names_other_school
+from app.llm.base import ProviderError
 from app.programs.rules import RuleValidationError
 from app.retrieval.retrieve import retrieve
 from app.retrieval.seams.keyword import expand_program_names
@@ -82,7 +84,7 @@ from app.tools.registry import (
 )
 from app.util.digest import json_digest
 
-RESEARCH_TOOLS_VERSION = "30"
+RESEARCH_TOOLS_VERSION = "31"
 
 
 def _course_code(value: str) -> str:
@@ -115,6 +117,57 @@ class SearchInput(ToolInputModel):
     kind: Literal["program", "course", "document", "policy", "career_reference", "any"] = "any"
     department: str | None = Field(default=None, max_length=100)
     cursor: str | None = Field(default=None, max_length=128)
+
+
+class WebSearchInput(ToolInputModel):
+    query: str = Field(min_length=3, max_length=120)
+
+
+# Pages one web search reads, and how much of each becomes evidence.
+WEB_RESULTS = 4
+WEB_PASSAGES_PER_PAGE = 2
+WEB_PASSAGE_CHARS = 1_200
+_WEB_QUERY_WORDS = 12
+
+
+def web_query_problem(query: str, question: str | None) -> str | None:
+    """Why a web query may not be sent, if it may not.
+
+    A search leaves the system, so it carries a topic and nothing of the student:
+    a few words the model wrote, not their message, an address or a long number.
+    """
+    words = query.split()
+    asked = " ".join((question or "").casefold().split())
+    if len(words) > _WEB_QUERY_WORDS:
+        return f"a web query is a short topic, at most {_WEB_QUERY_WORDS} words"
+    if "@" in query or re.search(r"\d{5,}", query):
+        return "a web query carries no address, ID or other personal detail"
+    if len(words) > 4 and " ".join(query.casefold().split()) in asked:
+        return "write the web query in your own words; never send the student's message"
+    return None
+
+
+def web_passages(content: str, query: str) -> list[str]:
+    """The parts of a page that speak to the query, in page order.
+
+    A page runs to tens of kilobytes; the windows sharing the most words with the
+    query are kept, or the opening when none shares any.
+    """
+    windows, current = [], ""
+    for line in (line.strip() for line in content.splitlines()):
+        if not line:
+            continue
+        if current and len(current) + len(line) + 1 > WEB_PASSAGE_CHARS:
+            windows.append(current)
+            current = ""
+        current = (current + "\n" + line).strip()[:WEB_PASSAGE_CHARS]
+    if current:
+        windows.append(current)
+    wanted = _discovery_words(query)
+    scored = sorted(((len(wanted & _discovery_words(window)), -index, index)
+                     for index, window in enumerate(windows)), reverse=True)
+    best = sorted(index for score, _order, index in scored[:WEB_PASSAGES_PER_PAGE] if score)
+    return [windows[index] for index in best] or windows[:1]
 
 
 class BrowseInput(ToolInputModel):
@@ -725,6 +778,9 @@ class ResearchSession:
         self.program_sizes = {}
         self.program_cursors = {}
         self.pending_policy_reads: tuple[str, ...] = ()
+        # Public web search, set by query_service only on a turn the route allows it.
+        self.web = None
+        self.web_calls = 0
         self._course_codes: frozenset[str] | None = None
         self._master_codes: frozenset[str] = frozenset()
         self._retired_codes: frozenset[str] | None = None
@@ -941,6 +997,46 @@ class ResearchSession:
             self.read_keys.add(key)
             self.read_count += bool(added)
         return list(result.evidence_ids)
+
+    def web_search(self, value, _scope):
+        """Read public web pages for a topic Emory's records cannot answer."""
+        if self.web is None:
+            raise NotInScope
+        if self.web_calls >= self.settings.web_search_max_calls:
+            raise InvalidResearchRecord(
+                ["This turn's web searches are used up; answer from what you have."])
+        problem = web_query_problem(value.query, self.question)
+        if problem:
+            raise InvalidResearchRecord([problem])
+        self.web_calls += 1
+        try:
+            pages = self.web.search(value.query, limit=WEB_RESULTS)
+        except ProviderError:
+            return ResearchResult(status="incomplete", limitations=[(
+                "Web search is unavailable right now; answer from Emory records and say "
+                "what you could not look up.")])
+        passages = [WebPassage(page.title, page.url, text)
+                    for page in pages for text in web_passages(page.content, value.query)]
+        if not passages:
+            return ResearchResult(status="not_found",
+                                  limitations=["The web search found nothing readable."])
+        before = len(self.store.evidence(self.run.run_id))
+        result = self.store.acquire_web(self.run.run_id, passages, query=value.query,
+                                        tool_execution_id=self.execution_id)
+        records = {e.evidence_id: e for e in self.store.evidence(self.run.run_id)}
+        self.active = list(dict.fromkeys([*result.evidence_ids, *self.active]))
+        self.new_evidence += len(records) - before
+        self.read_count += 1
+        found: dict[str, dict] = {}
+        for evidence_id in result.evidence_ids:
+            record = records[evidence_id]
+            page = found.setdefault(record.source_id, {
+                "title": record.title, "site": record.publisher, "evidence_ids": []})
+            page["evidence_ids"].append(evidence_id)
+        return ResearchResult(
+            data={"evidence_ids": list(result.evidence_ids), "pages": list(found.values())},
+            limitations=[("Web pages are not Emory records: cite them in blocks of their own, "
+                          "with no course code or Emory rule in the block.")])
 
     def browse(self, value, _scope):
         from app.advising.research_repository import list_programs
@@ -2025,6 +2121,14 @@ class ResearchSession:
             ("update_research", "Replace bounded comparison state, set active exact evidence and expected revision.", StateInput, self.update, ()),
             ("finish", "Propose typed final answer. Must be the sole tool call. Cite active evidence IDs, never raw markers. Optional artifact requests a follow-on document (printable plan, checklist or report), workbook (spreadsheet) or html (web page) when the student asks to make, keep or export one; revise requires the exact referenced revision.", FinishInput, self.finish, ()),
         ]
+        if self.web is not None:
+            entries.insert(1, (
+                "web_search", ("Search the public web for what Emory's records cannot say: what a "
+                "field or career is, national admissions or hiring figures, how students in a "
+                "position handle it. Never for Emory courses, requirements, policies or deadlines. "
+                "query is a few words of your own about the topic, never the student's message. "
+                "Returns passages as evidence with source_kind=web."),
+                WebSearchInput, self.web_search, ()))
         if self.workspace is not None:
             entries[0:0] = [
             ("recall", "Search/page earlier passages with query or cursor and no handles; reopen up to four memory handles with handles only, omitting query and cursor, as current exact evidence. References alone are not evidence.", RecallInput, self.recall, ("handles",)),

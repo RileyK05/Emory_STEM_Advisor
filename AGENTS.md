@@ -13,7 +13,13 @@ plans and `docs/audit/` the review status.
     the job worker build providers, embedder, retrieval config and connection
     runtime through `app/runtime.build_runtime`. The question router's decision
     model (`DecisionProvider`, `llm/systemone.py`, `DECISION_MODEL_ID`) is a
-    separate seam built there too; unset, the router runs on rules only.
+    separate seam built there too; unset, the router runs on rules only. Public
+    web search (`WebSearchProvider`, `llm/websearch.py`, `WEB_SEARCH_ENABLED`) is
+    a third: `question_router.web_allowed` offers `advisor_web_search` only on
+    career and torn-student turns, its passages are evidence of kind `web`
+    (never in the source manifest or the database), and
+    `answer_checks/policy_facts.web_support_problems` refuses a web citation
+    under any course code or Emory rule.
   - `db/` — `connection.py` is the only place psycopg connects (`connect()`, and
     `connector(settings)`, the pooled factory; `DB_POOL_MAX_SIZE=0` disables
     pooling). Fresh installs apply `db/baseline/032_schema.sql`;

@@ -113,7 +113,8 @@ class ConversationTurnExecutor:
     retryable_codes = frozenset({"provider_busy"})
 
     def __init__(self, *, settings, config, embedder, provider, connection_profiles,
-                 connection_runtime, connect, job_store=None, decider=None):
+                 connection_runtime, connect, job_store=None, decider=None,
+                 web_search=None):
         self.settings = settings
         self.config = config
         self.embedder = embedder
@@ -123,6 +124,7 @@ class ConversationTurnExecutor:
         self.connect = connect
         self.job_store = job_store
         self.decider = decider
+        self.web_search = web_search
 
     def __call__(self, job: Job, context: JobContext) -> ConversationTurnResult:
         if job.kind != "conversation.turn":
@@ -184,6 +186,7 @@ class ConversationTurnExecutor:
                     conversation_id=conversation_id, conversation_request_id=request_id,
                     retry=job.attempt_count > 1,
                     decider=self.decider,
+                    web_search=self.web_search,
                 )
             except HTTPException as exc:
                 cause = exc.__cause__

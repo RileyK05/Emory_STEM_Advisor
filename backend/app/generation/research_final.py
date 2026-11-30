@@ -37,6 +37,7 @@ from app.generation.answer_checks.policy_facts import (
     grading_rule_problems,
     policy_number_problems,
     retired_course_problems,
+    web_support_problems,
 )
 from app.generation.answer_checks.safety import (
     answer_safety_problems,
@@ -44,7 +45,7 @@ from app.generation.answer_checks.safety import (
 from app.llm.base import Usage
 from app.retrieval.types import CitedChunk
 
-RESEARCH_PROMPT_VERSION = "research-65"
+RESEARCH_PROMPT_VERSION = "research-66"
 RESEARCH_RENDER_VERSION = "research-1"
 _MARKER = re.compile(r"\[\s*(?:e\d+|\d+(?:\s*[,;-]\s*\d+)*)\s*\]", re.IGNORECASE)
 
@@ -103,7 +104,7 @@ _CONTACT_RE = re.compile(r"727-7450|\b988\b|727-6111|\b911\b|\bCAPS\b|"
 
 # Openers a model writes by habit. A person just says the thing.
 _LABEL_OPENER = re.compile(
-    r"^(?:(?:the |my |here(?:'|’)s the )?(?:short|quick|honest|simple|plain|real) [a-z]+|"
+    r"^(?:(?:the |my |here(?:'|’)s the )?(?:short|quick|honest|simple|plain|real|flat|straight) [a-z]+|"
     r"bottom line|my (?:read|take|lean)|in short|tl;?dr|practically|hearing you|"
     r"here(?:'|’)s the (?:thing|deal|uncomfortable part|hard part)[^:.!?]{0,40}|"
     r"(?:here(?:'|’)s )?what i(?:'|’)?m? hear(?:d|ing)?(?: is)?)"
@@ -233,6 +234,7 @@ def validate_final(decision: FinalDecision, state: ResearchState | None,
     problems += identity_problems(decision, established)
     problems += cited_support_problems(decision, records, absent_codes)
     problems.extend(policy_number_problems(decision, records))
+    problems += web_support_problems(decision, records)
     problems += entry_claim_problems(decision, records)
     course_recommendations = advised_courses(decision, records)
     problems += recommendation_problems(decision, candidates, refs, course_recommendations)

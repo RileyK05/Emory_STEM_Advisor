@@ -59,6 +59,9 @@ SourceKind = Literal[
     "career_reference",
     "user_supplied",
     "unclassified",
+    # A passage from a public web page, read on a turn the question router allows
+    # web search on. Never in the run's source manifest, never Emory's word.
+    "web",
 ]
 
 ContentCompleteness = Literal["complete", "incomplete"]

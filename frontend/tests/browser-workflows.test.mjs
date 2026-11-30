@@ -2082,12 +2082,32 @@ test('saved research answers retain partial notices and exact citation navigatio
         sequence: 3,
         requestId: 'follow-up-request',
         role: 'assistant',
-        text: 'These two paths fit together.\n\nWhat year are you in?',
+        text: 'These two paths fit together [1].\n\nWhat year are you in?',
         status: 'answer',
         evidence: {
           type: 'answer',
-          citations: [],
-          contextBlock: [],
+          // A public web page, cited on a career question: marked Web, with its address.
+          citations: [
+            {
+              sourceId: 'web-1',
+              sourceName: 'Choosing a premed major',
+              sourceTitle: 'Choosing a premed major',
+              sourceUrl: 'https://example.test/majors',
+              locatorLabel: 'example.test',
+              chunkId: 'chunk-web-1',
+            },
+          ],
+          contextBlock: [
+            {
+              chunkId: 'chunk-web-1',
+              sourceId: 'web-1',
+              sourceName: 'Choosing a premed major',
+              sourceTitle: 'Choosing a premed major',
+              sourceUrl: 'https://example.test/majors',
+              locatorLabel: 'example.test',
+              text: 'Medical schools admit students from every major.',
+            },
+          ],
           traceId: 'follow-up-trace',
           turnReferences: [],
           research: {
@@ -2121,6 +2141,13 @@ test('saved research answers retain partial notices and exact citation navigatio
     assert.equal(
       await page.getByRole('figure', { name: 'Cited passage' }).locator('blockquote').innerText(),
       trace().contextBlock[0].text,
+    );
+    const webChip = page.getByRole('button', { name: 'Choosing a premed major example.test', exact: true });
+    assert.match(await webChip.innerText(), /web/i);
+    await webChip.click();
+    assert.equal(
+      await page.getByRole('link', { name: 'Open the page' }).getAttribute('href'),
+      'https://example.test/majors',
     );
     await page.reload();
     await page.getByRole('note').getByText('Parts of this answer couldn’t be fully checked.').waitFor();

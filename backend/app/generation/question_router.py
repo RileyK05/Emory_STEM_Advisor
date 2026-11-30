@@ -436,6 +436,19 @@ def still_deciding(question: str | None, history: str | None, route: Route | Non
     return asked
 
 
+def web_allowed(route: Route, *, torn: bool = False) -> bool:
+    """Whether this turn may search the public web.
+
+    Careers and a student's direction are things Emory's records often cannot
+    answer: what a field is, national admissions and hiring figures, how students
+    in a position handle it. Emory's courses, requirements and policies are never
+    looked up there, so a turn that is only about those gets no web search, and a
+    distress tier gets none either.
+    """
+    return (route.distress in {"calm", "steady"}
+            and (torn or "career_outlook" in route.categories))
+
+
 def combined(route: Route, *, pins_place: bool = False, torn: bool = False) -> Policy:
     """Permissions and obligations add up across the route's kinds.
 

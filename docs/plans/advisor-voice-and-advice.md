@@ -274,4 +274,14 @@ verdict to a student who had said two sentences about themselves.
 - **Follow-ups live in the reply.** They used to sit above the answer under
   "Parts of this answer couldn't be fully checked", and the next turn never saw
   them.
-
+- **A torn conversation stays open** (`still_deciding`, `DECIDING_NOTE`), and
+  reading a program returns `related_programs`, so the advisor can offer the
+  neighbouring majors a student early in a subject may not know.
+- **Web search on career and direction turns.** Riley's call: Emory's records
+  cannot say what bioinformatics is or how national admissions treat a major,
+  and the router already separates those questions from course lookups. Forum
+  pages are read for the approach students take, never retold. Measured the
+  same day: "what even is bioinformatics and is it a good career" went from no
+  definition to one with O*NET projections and a postings analysis, each marked
+  Web. Forum pages were the weak part: the passages chosen by word overlap were
+  mostly thread chatter, and the model left them uncited.

@@ -124,7 +124,8 @@ def query(
                           workspace_key=workspace,
                           connection_profiles=request.app.state.connection_profiles,
                           connection_runtime=request.app.state.connection_runtime,
-                          decider=getattr(request.app.state, "decision_provider", None))
+                          decider=getattr(request.app.state, "decision_provider", None),
+                          web_search=getattr(request.app.state, "web_search_provider", None))
     return type(response).model_validate(public_payload(response.model_dump(mode="json"), principal))
 
 

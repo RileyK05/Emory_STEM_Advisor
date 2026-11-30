@@ -1708,7 +1708,31 @@ how the paths fit together and ends with one or two questions instead of a
 verdict, and the route's search and citation obligations are dropped for that
 turn. `research_final.plain_text` removes label openers ("Short answer:") and
 em dashes, and `with_follow_ups` ends the reply with a follow-up the model
-filed under `unresolved_questions`. Distress
+filed under `unresolved_questions`. While the advisor's last reply asked a
+question in such a conversation (`still_deciding`), `DECIDING_NOTE` keeps it
+open: the reply uses the answer, offers the neighbouring programs
+(`related_programs`, the programs naming the most of the same courses), and
+asks a level deeper, until the student asks for the pick.
+
+Public web search (2026-11-30, off unless `WEB_SEARCH_ENABLED`) covers what
+Emory's records cannot say: what a field is, national admissions and hiring
+figures, how students in a position handle it. The question router decides
+where: `web_allowed` is true only on a calm or steady turn that is about a
+career or is a torn student's, never on a course, requirement or policy
+lookup, a file turn or a distress tier, and on other turns the tool is not in
+the registry at all. `advisor_web_search` takes a short query the model wrote
+(`web_query_problem` refuses the student's own message, an address or a long
+number), calls the `WebSearchProvider` seam (Ollama Cloud `/api/web_search`),
+keeps the passages of each page that share the most words with the query, and
+registers them with `ResearchStore.acquire_web` as evidence of kind `web`.
+Those records are snapshots only: they are outside the run's source manifest
+and are never written to `sources` or `chunks`. They are cited like any
+evidence, so the fact-support checks run on them, and
+`web_support_problems` rejects a block that cites one and names a course
+code or an Emory rule, or that retells one person's account or names the
+forum. The response marks them with `sourceUrl`, the chat shows a Web tag
+and a link, and the applicability notice covers Emory's sources only. A turn
+makes at most `WEB_SEARCH_MAX_CALLS` searches. Distress
 escalates over turns instead of referring on the first sign: `steady` and
 `check_in` get a normal answer with no counseling contacts (code strips any the
 model writes; `check_in` ends with a human "how are you doing?"), `support`

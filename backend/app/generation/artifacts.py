@@ -512,5 +512,6 @@ def build_worker_handlers(settings) -> WorkerHandlers:
         connect=connector(settings, pool_name="conversation_execution"),
         job_store=JobStore(connector(settings)),
         decider=runtime.decision_provider,
+        web_search=runtime.web_search_provider,
     )
     return WorkerHandlers(artifacts=artifacts, conversation=conversation)

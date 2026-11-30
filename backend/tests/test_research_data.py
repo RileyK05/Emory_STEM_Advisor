@@ -2256,6 +2256,59 @@ def test_the_router_reads_the_turn_before_and_steps_in_when_it_comes_up_again(
     assert "previous_advisor_reply" in second
 
 
+@pytest.mark.parametrize(("scores", "offered"), [
+    ({"career_outlook": 0.9}, True),
+    # A course question never reaches the web: the tool is not there to call.
+    ({"institutional": 0.9}, False),
+])
+def test_web_search_is_offered_by_route_and_cited_as_a_web_page(
+        db, collection, monkeypatch, tmp_path, scores, offered):
+    from app.api.query_service import query_response
+    from app.api.schemas import QueryRequest
+    from app.config import load_settings
+    from app.llm.base import ToolCall, WebResult
+    from tests.fakes import FakeDecisionProvider, FakeEmbedder, FakeWebSearch
+    from tests.helpers import MODEL, collection_name, lenient_config
+
+    _corpus(db, collection, tmp_path)
+    web = FakeWebSearch([WebResult("Majors and admission", "https://www.example.test/majors",
+                                   "Medical schools admit students from every major.")])
+    seen = {}
+
+    def script(context, index, request):
+        seen.setdefault("tools", {tool.name for tool in request.tools})
+        if offered and not web.queries:
+            return [ToolCall("web", "advisor_web_search", {"query": "medical school majors"})]
+        ids = [e["evidence_id"] for e in context["exact_evidence_untrusted"]
+               if e.get("source_kind") == "web"]
+        blocks = ([{"kind": "fact", "text": "Medical schools admit students from every major.",
+                    "evidence_ids": ids}] if offered else
+                  [{"kind": "question", "text": "Which course do you mean?"}])
+        return [ToolCall("finish", "advisor_finish", {"decision": {
+            "outcome": "information" if offered else "clarification",
+            "completeness": "complete", "blocks": blocks}})]
+
+    provider = _research_provider(monkeypatch, script)
+    settings = replace(load_settings(), llm_provider="openai", llm_model_id="fake",
+                       tools_enabled=True, routing_enabled=False, embedding_model_id=MODEL,
+                       db_pool_max_size=0)
+    response = query_response(
+        QueryRequest(query="is medicine a good career", collectionId=collection_name(db, collection)),
+        db, settings, lenient_config(), FakeEmbedder(8), provider,
+        decider=FakeDecisionProvider(scores, {"career_field": {"none": 1.0}}), web_search=web)
+    assert ("advisor_web_search" in seen["tools"]) is offered
+    assert web.queries == (["medical school majors"] if offered else [])
+    if offered:
+        [citation] = response.citations
+        assert (citation.sourceTitle, citation.sourceUrl, citation.locatorLabel) == (
+            "Majors and admission", "https://www.example.test/majors", "example.test")
+        # The applicability notice speaks for Emory's sources only.
+        assert response.applicability is None
+        [step] = [s for s in ResearchStore(db, "development").steps(UUID(response.research.runId))
+                  if s["action_kind"] == "web_search"]
+        assert step["details"]["query"] == "medical school majors"
+
+
 def test_a_career_route_searches_career_data_before_the_first_round(
         db, collection, monkeypatch, tmp_path):
     from app.api.query_service import query_response

@@ -152,6 +152,112 @@ def test_systemone_provider(status, body, error):
     assert usage.prompt_tokens == 12
 
 
+@pytest.mark.parametrize(("status", "body", "found", "error"), [
+    # A page with no text, or no web address, is not a result.
+    (200, {"results": [{"title": "Majors", "url": "https://x.test/a", "content": "Any major."},
+                       {"title": "Empty", "url": "https://x.test/b", "content": " "},
+                       {"title": "Odd", "url": "ftp://x.test/c", "content": "text"}]},
+     [("Majors", "https://x.test/a", "Any major.")], None),
+    (503, {"error": "busy"}, None, TransientProviderError),
+    (401, {"error": "unauthorized"}, None, ProviderError),
+    (200, {"pages": []}, None, ProviderError),
+])
+def test_web_search_provider(status, body, found, error):
+    from app.llm.websearch import OllamaWebSearchProvider
+
+    def handler(request):
+        assert json.loads(request.content) == {"query": "premed majors", "max_results": 4}
+        assert request.headers["authorization"] == "Bearer k"
+        return httpx.Response(status, json=body)
+
+    provider = OllamaWebSearchProvider(httpx.Client(transport=httpx.MockTransport(handler)),
+                                       url="https://x.test/api/web_search", api_key="k",
+                                       timeout_seconds=5)
+    if error:
+        with pytest.raises(error):
+            provider.search("premed majors", limit=4)
+        return
+    assert [(r.title, r.url, r.content) for r in provider.search("premed majors", limit=4)] == found
+
+
+@pytest.mark.parametrize(("kinds", "distress", "torn", "allowed"), [
+    # Careers, and a student working out their direction, may reach past Emory's records...
+    ({"career_outlook"}, "calm", False, True),
+    ({"career_outlook", "institutional"}, "steady", False, True),
+    ({"choice", "institutional"}, "calm", True, True),
+    # ...a course, requirement or policy question may not, and neither may a distress tier.
+    ({"institutional"}, "calm", False, False),
+    ({"choice", "institutional"}, "calm", False, False),
+    ({"career_outlook"}, "check_in", False, False),
+    ({"choice"}, "support", True, False),
+])
+def test_the_route_decides_which_turns_may_search_the_web(kinds, distress, torn, allowed):
+    from types import SimpleNamespace
+
+    from app.generation.question_router import Route, web_allowed
+    from app.generation.research_controller import _system_prompt
+
+    route = Route(frozenset(kinds), "model", distress=distress)
+    assert web_allowed(route, torn=torn) is allowed
+    # The prompt explains the tool only on a turn that has it.
+    for web in (object(), None):
+        prompt = _system_prompt(SimpleNamespace(persona=None, route=route, question="x",
+                                                file_turn=None, web=web))
+        assert ("\nWEB SEARCH\n" in prompt) is (web is not None)
+
+
+WEB, EMORY = "e1", "e2"
+
+
+@pytest.mark.parametrize(("text", "cites", "problem"), [
+    # What the web is for: a field, a national figure, how students in a spot handle it.
+    ("Medical schools admit students from every major, AAMC reports.", (WEB,), None),
+    ("Students in this position often spread the lab sciences across more terms.", (WEB,), None),
+    # Emory's courses and rules need Emory's records, in a block of their own.
+    ("Take CHEM 150 first, as most applicants do.", (WEB,), "cannot name a course"),
+    ("Take CHEM 150 first, as most applicants do.", (WEB, EMORY), "cannot name a course"),
+    ("Emory requires 124 credit hours to graduate.", (WEB,), "cannot name a course"),
+    ("CHEM 150 comes before CHEM 202.", (EMORY,), None),
+    # A forum is read for the approach, never retold or named.
+    ("One student said they took organic chemistry over the summer.", (WEB,), "one person's story"),
+    ("People on Reddit suggest stressing the math background.", (WEB,), "one person's story"),
+])
+def test_a_web_page_backs_no_emory_fact_and_no_retold_story(text, cites, problem):
+    from types import SimpleNamespace
+
+    from app.generation.answer_checks.policy_facts import web_support_problems
+
+    records = {WEB: SimpleNamespace(source_kind="web"),
+               EMORY: SimpleNamespace(source_kind="institutional_catalog")}
+    problems = web_support_problems(_decision(("fact", text, cites)), records)
+    assert (problem is None and not problems) or any(problem in p for p in problems), problems
+
+
+@pytest.mark.parametrize(("query", "asked", "sent"), [
+    ("medical school acceptance rate by major", "my parents want me to do premed", True),
+    # The student's own words, an address or a long number never leave.
+    ("my parents want premed but math", "my parents want premed but math more. idk", False),
+    ("jane doe 2291234 premed plan", "premed?", False),
+    ("premed advice for jane@example.test", "premed?", False),
+    ("how do math majors who want medicine fit in every one of the lab sciences", "x", False),
+])
+def test_a_web_query_is_a_short_topic_with_nothing_of_the_student_in_it(query, asked, sent):
+    from app.generation.research_tools import web_query_problem
+
+    assert (web_query_problem(query, asked) is None) is sent
+
+
+def test_a_web_page_gives_the_passages_that_speak_to_the_query():
+    from app.generation.research_tools import WEB_PASSAGE_CHARS, web_passages
+
+    filler = "\n".join(f"Campus dining notice {n} for the week." for n in range(60))
+    wanted = "Mathematics majors had a medical school acceptance rate above the overall rate."
+    found = web_passages(f"{filler}\n{wanted}\n{filler}", "medical school acceptance mathematics")
+    assert len(found) == 1 and wanted in found[0] and len(found[0]) <= WEB_PASSAGE_CHARS
+    # A page that shares no word with the query still gives its opening.
+    assert web_passages("Alpha beta.\nGamma delta.", "zzz") == ["Alpha beta.\nGamma delta."]
+
+
 def _decision(*blocks, outcome="information"):
     return FinalDecision(outcome=outcome, completeness="complete",
                          blocks=tuple(DecisionBlock(kind=k, text=t, evidence_ids=e) for k, t, e in blocks))

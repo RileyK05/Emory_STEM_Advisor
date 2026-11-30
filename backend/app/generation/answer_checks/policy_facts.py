@@ -22,6 +22,41 @@ _CLAUSE_SPLIT = re.compile(r"([;\n]|(?<=[.!?])\s+)")
 _CLAUSE_END = re.compile(r"[.!?]*[\"'”’)]*$")
 
 
+# An Emory rule said in a block that cites a web page: Emory's own records say those.
+_WEB_EMORY_RULE = re.compile(
+    r"\bEmory(?:['’]s)?\b[^.]*\b(?:requires?|requirements?|polic(?:y|ies)|deadlines?|"
+    r"prerequisites?|credit hours?|catalog|registrar)\b|"
+    r"\b(?:requires?|requirements?|polic(?:y|ies)|deadlines?|prerequisites?)\b[^.]*\bEmory\b",
+    re.IGNORECASE)
+# One person's account retold, or the forum it came from.
+_WEB_RETOLD = re.compile(
+    r"\b(?:one|a|an|another) (?:student|user|poster|applicant|redditor|commenter|person) "
+    r"(?:said|says|wrote|posted|shared|reported|described|mentioned)\b|"
+    r"\breddit\b|student doctor network|\bsdn\b|\bquora\b", re.IGNORECASE)
+
+
+def web_support_problems(decision: FinalDecision, records) -> list[str]:
+    """What a web passage may stand behind: no Emory course or rule, and no retold story.
+
+    Web search is for what Emory's records cannot say (how a career works, national
+    figures, how students in a position handle it). A course code or an Emory rule
+    needs an Emory record, in a block of its own, so the two never blur; and a
+    forum post is read for the approach, not repeated as one person's account.
+    """
+    problems = []
+    for block in decision.blocks:
+        if not any(records[e].source_kind == "web" for e in block.evidence_ids if e in records):
+            continue
+        if canonical_codes_in(block.text) or _WEB_EMORY_RULE.search(block.text):
+            problems.append("a block that cites a web page cannot name a course or state an "
+                            "Emory rule; say those in their own block, citing an Emory record")
+        if _WEB_RETOLD.search(block.text):
+            problems.append("from a forum or personal account give what students in this "
+                            "position do and how they manage it, not one person's story, and "
+                            "do not name the site")
+    return list(dict.fromkeys(problems))
+
+
 def disclose_retired_courses(decision: FinalDecision, retired: frozenset[str]) -> FinalDecision:
     """Say in each sentence that names a retired course that it is not offered:
     the full label at its first mention in the answer, a short one after that.

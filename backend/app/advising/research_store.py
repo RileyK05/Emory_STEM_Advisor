@@ -25,8 +25,10 @@ student memory. The rules this module enforces:
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
-from uuid import UUID
+from urllib.parse import urlsplit
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from psycopg import errors
 from psycopg.types.json import Jsonb
@@ -96,6 +98,15 @@ class Acquired:
     source: SourcePin
     entity_refs: tuple[str, ...] = ()
     complete: bool = True
+
+
+@dataclass(frozen=True)
+class WebPassage:
+    """Text from a public web page: what a web search read."""
+
+    title: str
+    url: str
+    text: str
 
 
 @dataclass(frozen=True)
@@ -345,6 +356,68 @@ class ResearchStore:
                 "run_id": run_id, "ordinal": ordinal,
                 "details": Jsonb({"read_entities": {
                     str(read.chunk.chunk_id): list(read.entity_refs) for read in reads}})})
+        return Acquisition(ordinal, tuple(issued), False)
+
+    def acquire_web(self, run_id: UUID, passages: list[WebPassage], *, query: str,
+                    tool_execution_id: UUID | None = None) -> Acquisition:
+        """Register web passages as evidence of kind `web`, with the step that read them.
+
+        A web page is outside the run's source manifest and is not in the
+        database, so there is nothing to verify it against: the saved snapshot
+        is the record, identified by its address and the digest of its text.
+        """
+        with self.conn.transaction():
+            self._lock(run_id)
+            if tool_execution_id is not None:
+                prior = self.conn.execute(queries.get("get_research_step_for_tool_execution"), {
+                    "run_id": run_id, "tool_execution_id": tool_execution_id}).fetchone()
+                if prior is not None:
+                    return Acquisition(prior["ordinal"], tuple(prior["issued_evidence_ids"]), True)
+            existing = [EvidenceRecord.model_validate(row["snapshot"], strict=False)
+                        for row in self.conn.execute(queries.get("list_research_evidence"),
+                                                     {"run_id": run_id}).fetchall()]
+            by_key = {(r.source_id, r.text_digest): r.evidence_id for r in existing}
+            next_number = max((_evidence_number(r.evidence_id) for r in existing), default=0) + 1
+            total_bytes = sum(len(r.exact_text.encode("utf-8")) for r in existing)
+            ordinal = self.conn.execute(queries.get("next_research_step_ordinal"),
+                                        {"run_id": run_id}).fetchone()["ordinal"]
+            issued: list[str] = []
+            for passage in passages:
+                source_id = str(uuid5(NAMESPACE_URL, passage.url))
+                digest = hashlib.sha256(passage.text.encode("utf-8")).hexdigest()
+                evidence_id = by_key.get((source_id, digest))
+                if evidence_id is None:
+                    evidence_id = f"e{next_number}"
+                    next_number += 1
+                    total_bytes += len(passage.text.encode("utf-8"))
+                    if next_number - 1 > MAX_EVIDENCE_ITEMS or total_bytes > MAX_EVIDENCE_BYTES:
+                        raise EvidenceLimit(
+                            f"evidence register is full ({MAX_EVIDENCE_ITEMS} items or "
+                            f"{MAX_EVIDENCE_BYTES} bytes); nothing from this step was kept")
+                    by_key[(source_id, digest)] = evidence_id
+                    site = (urlsplit(passage.url).hostname or "web").removeprefix("www.")
+                    record = EvidenceRecord(
+                        evidence_id=evidence_id, source_id=source_id, source_revision=0,
+                        source_kind="web", source_name=passage.title[:400], publisher=site,
+                        source_url=passage.url[:2000], title=passage.title[:2000],
+                        chunk_id=str(uuid5(NAMESPACE_URL, f"{passage.url}#{digest}")),
+                        locator_label=site[:400], exact_text=passage.text, text_digest=digest,
+                        acquired_step=ordinal, content_completeness="incomplete")
+                    snapshot = record.model_dump(mode="json")
+                    self.conn.execute(queries.get("insert_research_evidence"), {
+                        "run_id": run_id, "evidence_id": evidence_id,
+                        "snapshot": Jsonb(snapshot), "digest": json_digest(snapshot)})
+                if evidence_id not in issued:
+                    issued.append(evidence_id)
+            self.conn.execute(queries.get("insert_research_step"), {
+                "run_id": run_id, "ordinal": ordinal, "tool_execution_id": tool_execution_id,
+                "child_trace_id": None, "action_kind": "web_search",
+                "summary": query[:500], "issued_evidence_ids": Jsonb(issued)})
+            self.conn.execute(queries.get("update_research_step_details"), {
+                "run_id": run_id, "ordinal": ordinal,
+                "details": Jsonb({"query": query,
+                                  "pages": list(dict.fromkeys(p.url for p in passages))})})
+        self.conn.commit()
         return Acquisition(ordinal, tuple(issued), False)
 
     def _verify_reads(self, run, reads: list[Acquired]) -> list[tuple[ChunkRead, SourcePin]]:

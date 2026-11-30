@@ -212,6 +212,16 @@ Reply in up to four blocks:
 Recommend no course and no program yet: recommended_course_codes stays empty. Use outcome=information and completeness=complete, because for now the options are the answer.
 If the student has in fact already told you what they want, here or earlier in the chat, ignore this section and commit to a pick."""
 
+# Appended on a turn the router allows web search on (question_router.web_allowed).
+WEB_NOTE = """
+WEB SEARCH
+advisor_web_search is available on this turn. Use it for what Emory's records cannot tell a student: what a field or career actually is, national admissions or hiring figures, and how students in their position usually handle it. Anything about Emory's courses, requirements, policies or deadlines comes only from Emory records, never the web.
+- Search early, in the same rounds as your Emory reads: at most two web searches, each a short topic in your own words. Never send the student's message, name or personal details.
+- Passages come back as evidence with source_kind=web. Cite them like any evidence, in blocks of their own: a block citing a web page names no course code and states no Emory rule.
+- For a number, prefer the body that publishes it (AAMC, BLS, a professional association, a university) and say whose number it is and its year.
+- From forums and personal accounts take the approach, not the story. Say what students in this position do and how they manage it: how they spread the hard courses out, what they stress in an application. Never quote or retell one person's account, never name the site, and never treat one outcome as typical.
+- When the web gave nothing useful, say so in a few words and answer from Emory records."""
+
 # Appended on the turns after TORN_NOTE while the conversation is still open
 # (still_deciding): the student answered the advisor's question.
 DECIDING_NOTE = """
@@ -288,7 +298,8 @@ def _system_prompt(session) -> str:
             + _map_note(getattr(session, "question", None))
             + voice_prompt(persona, level)
             + (route_note(route, load_router_config()) if route is not None else "")
-            + _open_note(session))
+            + _open_note(session)
+            + (WEB_NOTE if getattr(session, "web", None) is not None else ""))
 
 
 def _source_scope_notices(evidence):
@@ -300,6 +311,8 @@ def _source_scope_notices(evidence):
     """
     sources = {}
     for record in evidence:
+        if record.source_kind == "web":
+            continue  # a web page has no edition or cohort to be unsure of
         notices = []
         status = record.applicability_status
         if status in {"historical", "unknown"}:
@@ -849,8 +862,15 @@ def _round_tools(session, registry, question, *, finishing, state_required, prog
     """
     drop_last_round = False
     tools = tuple(t for t in registry.definitions if not finishing or t.name == "advisor_finish")
+    # Web search stays on offer through the pacing rounds below while the turn has
+    # searches left: a model that asked for it on a "record state or finish" round
+    # was refused and answered without it. Once they are used up it is withdrawn.
+    web = (frozenset({"advisor_web_search"}) if getattr(session, "web", None) is not None
+           and session.web_calls < session.settings.web_search_max_calls else frozenset())
+    if not web:
+        tools = tuple(t for t in tools if t.name != "advisor_web_search")
     if state_required:
-        allowed = {"advisor_update_research", "advisor_finish"}
+        allowed = {"advisor_update_research", "advisor_finish", *web}
         if _requests_preparation(question):
             allowed.add("advisor_check_preparation")
         tools = tuple(t for t in tools if t.name in allowed)
@@ -858,7 +878,8 @@ def _round_tools(session, registry, question, *, finishing, state_required, prog
         tools = tuple(t for t in tools if t.name in {"advisor_read_program", "advisor_finish"})
     elif read_required:
         tools = tuple(t for t in tools if t.name in {
-            "advisor_read_program", "advisor_read_document", "advisor_read_courses", "advisor_recall", "advisor_read_conversation", "advisor_finish"})
+            "advisor_read_program", "advisor_read_document", "advisor_read_courses", "advisor_recall",
+            "advisor_read_conversation", "advisor_finish", *web})
     if policy_required:
         pending = getattr(session, "pending_policy_reads", ())
         tools = tuple(t for t in tools if t.name in {"advisor_read_document", "advisor_finish"})

@@ -270,6 +270,21 @@ class FakeClock:
         return unsubscribe
 
 
+class FakeWebSearch:
+    """A web search that returns fixed pages and records the queries it was sent.
+    `error` makes every call fail."""
+
+    def __init__(self, pages=(), error=None):
+        self.pages, self.error = list(pages), error
+        self.queries: list[str] = []
+
+    def search(self, query, *, limit):
+        self.queries.append(query)
+        if self.error is not None:
+            raise self.error
+        return self.pages[:limit]
+
+
 class FakeDecisionProvider:
     """A decision model with fixed answers: `scores` maps a noul question name to its
     probability, `choices` a choice question name to its probabilities. Unnamed

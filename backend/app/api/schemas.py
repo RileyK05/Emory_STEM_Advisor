@@ -57,6 +57,8 @@ class ContextItem(BaseModel):
     sourceName: str
     # The source's reviewed title, when it has one; sourceName is its file name.
     sourceTitle: str | None = None
+    # Set only for a public web page (never an Emory source): its address.
+    sourceUrl: str | None = None
     locatorLabel: str
     text: str
 
@@ -93,6 +95,7 @@ class Citation(BaseModel):
     sourceId: str
     sourceName: str
     sourceTitle: str | None = None
+    sourceUrl: str | None = None
     locatorLabel: str
     chunkId: str
 

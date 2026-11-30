@@ -30,6 +30,8 @@ export interface ContextItem {
   sourceName: string;
   /** The source's reviewed title, when it has one; sourceName is its file name. */
   sourceTitle?: string | null;
+  /** Set only for a public web page (never an Emory source): its address. */
+  sourceUrl?: string | null;
   locatorLabel: string;
   text: string;
 }
@@ -68,6 +70,7 @@ export interface Citation {
   sourceId: string;
   sourceName: string;
   sourceTitle?: string | null;
+  sourceUrl?: string | null;
   locatorLabel: string;
   chunkId: string;
 }
