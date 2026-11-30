@@ -109,8 +109,8 @@ period, on the draft cases (still `reviewed: false`):
   `perspective_problems` checks the general-advice count, content, must-search
   and must-cite at finish; `order_blocks` puts records first.
 - `perspective` block kind in the backend and the contract. The chat renders
-  the joined answer text, so the label is in the text ("General advice: ...")
-  rather than a separate style (Phase 3, simplified).
+  the joined answer text. The "General advice:" label that used to be in the
+  text was removed 2026-11-30 (open decision 1).
 - Tests: `tests/test_question_router.py` (kinds, career picks, tier edges,
   floors, state, the `/systemone` seam, the general-advice policy, ordering) and
   one end-to-end table in `tests/test_research_data.py`.
@@ -380,7 +380,7 @@ General advice never states a number, a course, a requirement, a deadline, an ad
 
 ## Open decisions for Riley
 
-1. **Label.** Should students see a "General advice" label on these blocks? Recommended: yes. It is honest, and it shows which part an advisor should double-check.
+1. **Label.** Should students see a "General advice" label on these blocks? Recommended: yes. It is honest, and it shows which part an advisor should double-check. Settled 2026-11-30: no. Riley dropped the label after reading live answers; it read as bolted on, and the citation chips already show which paragraphs have a source.
 2. **Kinds.** Should general advice be allowed for `choice`, or only for `career_outlook` and `study_and_wellbeing`? Recommended: allow one block for `choice` (for example, workload tradeoffs of a double major).
 3. **Decision model.** Settled 2026-11-17: `clef`. Riley pointed to it; it works on the account and beat `clef-flash` on the smoke test.
 4. **Wellbeing sources.** `study_and_wellbeing` must search Emory policy sources, which currently hold few support-office pages (CAPS, the Office for Undergraduate Education, tutoring). Should those pages be added to `configs/advising_sources.toml` (trusted Emory pages, with Riley's review)?

@@ -107,6 +107,11 @@ function studentFacing(questions: string[]): string[] {
 
 function AssistantMessage({ entry, onRetry }: AssistantProps) {
   const [openPassage, setOpenPassage] = useState<number | null>(null);
+  // A reply that ends with its own follow-up asks it once, there, not again as a warning.
+  const research = entry.kind === 'answer' ? entry.research : undefined;
+  const asksInReply = research?.blocks.some((block) => block.kind === 'question') ?? false;
+  const open = studentFacing(research?.unresolvedQuestions ?? []);
+  const notInReply = asksInReply ? open.filter((question) => !/\?\s*$/.test(question)) : open;
 
   if (entry.kind === 'thinking')
     return (
@@ -149,10 +154,10 @@ function AssistantMessage({ entry, onRetry }: AssistantProps) {
       {entry.kind === 'answer' && (
         <>
           {entry.applicability && <ApplicabilityBanner notice={entry.applicability} />}
-          {entry.research?.completeness === 'partial' && (
+          {entry.research?.completeness === 'partial' && (notInReply.length > 0 || !asksInReply) && (
             <div className="callout" role="note">
               <strong>Parts of this answer couldn’t be fully checked.</strong>
-              {studentFacing(entry.research.unresolvedQuestions).map((question, index) => (
+              {notInReply.map((question, index) => (
                 <p key={index}>{question}</p>
               ))}
             </div>

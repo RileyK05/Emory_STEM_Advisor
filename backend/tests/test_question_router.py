@@ -212,6 +212,63 @@ def test_an_immigration_ask_goes_to_isss(question, immigration):
     assert ("immigration" in rule_hits(question)) is immigration
 
 
+@pytest.mark.parametrize(("question", "kinds", "distress", "torn"), [
+    ("my parents want me to do premed but i like math way more. idk what to do",
+     {"choice", "institutional"}, "calm", True),
+    ("thinking about dropping premed. is that dumb", {"career_outlook", "choice"}, "calm", True),
+    ("i like bio and cs both and can't pick", {"choice"}, "steady", True),
+    # A stated goal or a plain comparison still gets a pick.
+    ("i want to do ML research in grad school. cs ba or bs?", {"choice", "institutional"}, "calm",
+     False),
+    ("how much do data scientists make vs software engineers", {"career_outlook"}, "calm", False),
+    # "idk" in a lookup is a lookup, and a distress tier has its own reply.
+    ("idk what the prereq for cs 253 is", {"institutional"}, "calm", False),
+    ("idk what to do, what's the point of any of it", {"choice"}, "check_in", False),
+])
+def test_a_torn_student_gets_options_and_a_question_not_a_verdict(question, kinds, distress, torn):
+    from types import SimpleNamespace
+
+    from app.generation.question_router import Route, is_torn
+    from app.generation.research_controller import _system_prompt
+
+    route = Route(frozenset(kinds), "model", distress=distress)
+    assert is_torn(question, route) is torn
+    prompt = _system_prompt(SimpleNamespace(persona="swoop", route=route, question=question,
+                                            file_turn=None))
+    assert ("\nTHE STUDENT IS TORN\n" in prompt) is torn
+    # Asked for a file, the same words get the file, not a conversation.
+    assert "\nTHE STUDENT IS TORN\n" not in _system_prompt(SimpleNamespace(
+        persona="swoop", route=route, question=question, file_turn=("plan", ())))
+    # A torn turn is not held to pay figures: nothing it must search or cite first.
+    policy = combined(route, torn=is_torn(question, route))
+    if torn:
+        assert not (policy.must_search or policy.must_cite_kinds or policy.search_kind)
+
+
+@pytest.mark.parametrize(("blocks", "unresolved", "texts"), [
+    # A label a model opens with by habit is dropped; the sentence stays.
+    ([("judgment", "Short answer: yes, take it.", ()), ("fact", "My honest read: it is hard.", ())],
+     (), ["Yes, take it.", "It is hard."]),
+    ([("judgment", "Honest read, from what you said: it isn't dumb — it's common.", ())], (),
+     ["It isn't dumb, it's common."]),
+    # A heading for data is not a habit, and a pay range keeps its en dash.
+    ([("fact", "Biology BA: 42 hours. Pay runs $60,000–$90,000.", ("e1",))], (),
+     ["Biology BA: 42 hours. Pay runs $60,000–$90,000."]),
+    # A follow-up filed as an open question ends the reply, where the student answers it...
+    ([CAREER_FACT], ("What year are you in?", "Which side pulls harder?", "A third?"),
+     [CAREER_FACT[1], "What year are you in? Which side pulls harder?"]),
+    # ...a research note does not, and a reply that already asks is left alone.
+    ([CAREER_FACT], ("QTM requirements not read.",), [CAREER_FACT[1]]),
+    ([CAREER_FACT, ("question", "How are you doing beyond classes?", ())], ("What year?",),
+     [CAREER_FACT[1], "How are you doing beyond classes?"]),
+])
+def test_the_reply_reads_plainly_and_ends_with_its_follow_up(blocks, unresolved, texts):
+    from app.generation.research_final import plain_text, with_follow_ups
+
+    decision = _decision(*blocks).model_copy(update={"unresolved_questions": unresolved})
+    assert [b.text for b in with_follow_ups(plain_text(decision)).blocks] == texts
+
+
 @pytest.mark.parametrize(("distress", "pins_place", "problem"), [
     # The map pins a named building; saying where it is needs no record to cite.
     ("calm", True, None),

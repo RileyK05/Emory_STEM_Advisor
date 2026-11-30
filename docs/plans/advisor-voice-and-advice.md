@@ -253,3 +253,25 @@ control:
   pick instead of hedging, and meet career or workload anxiety calmly without
   sounding clinical or dismissive. All facts, citations, numbers, and
   validation checks remain unchanged.
+
+## Update 2026-11-30: voices that differ, plain writing, torn students
+
+Live answers in both voices were nearly identical, read as machine-written
+(label openers, em dashes, pay percentiles before the advice), and gave a
+verdict to a student who had said two sentences about themselves.
+
+- **Voice cards describe what each mascot does**, not adjectives: Swoop starts
+  from what is workable and names the next step and who to see; Dooley says the
+  uncomfortable part first and uses fewer words. The voice now runs through the
+  whole reply, with the facts kept exact.
+- **Plain writing** is a rule for both voices, and `research_final.plain_text`
+  removes the label openers and em dashes a small model still writes.
+- **A torn student gets options and a question.** `question_router.is_torn`
+  reads the student's words; `TORN_NOTE` is appended only then. A first version
+  put the rule in the shared rulebook, and the model then asked follow-ups after
+  pay lookups and withheld a pick from a student who had stated their goal, so
+  code decides when it applies. Once the student answers, the next turn commits.
+- **Follow-ups live in the reply.** They used to sit above the answer under
+  "Parts of this answer couldn't be fully checked", and the next turn never saw
+  them.
+

@@ -57,7 +57,9 @@ from app.generation.research_final import (
     declined_decision,
     normalize_decision,
     order_blocks,
+    plain_text,
     validate_final,
+    with_follow_ups,
     with_support_text,
 )
 from app.generation.student_request import completed_codes_written, names_other_school
@@ -1758,8 +1760,9 @@ class ResearchSession:
         return found
 
     def _disclose(self, decision):
-        """Database disclosures, then records-first order, then the distress tier's text."""
-        decision = order_blocks(self._disclose_records(decision))
+        """Database disclosures, records-first order, follow-ups last, then the tier's text."""
+        decision = with_follow_ups(order_blocks(self._disclose_records(
+            plain_text(decision))))
         if self.support_first or self.support_last or self.strip_contacts:
             decision = with_support_text(decision, first=self.support_first, last=self.support_last)
         return decision

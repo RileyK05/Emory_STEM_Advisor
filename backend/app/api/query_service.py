@@ -45,6 +45,7 @@ from app.generation.question_router import (
     asks_immigration,
     combined,
     distress_tier,
+    is_torn,
     load_router_config,
     load_support_replies,
     only_about_memory,
@@ -292,7 +293,7 @@ def research_budget(settings, body, scope, route):
                       [pin.title for pin in scope.programs.values()]))
     if file is not None:
         settings = file_budget(settings)
-    elif "choice" in route.categories or asks_for_advice(body.query):
+    elif "choice" in route.categories or asks_for_advice(body.query) or is_torn(body.query):
         settings = advice_budget(settings)
     return settings, file
 
@@ -324,7 +325,8 @@ def _enriched_artifact_references(conn, settings, workspace_key: str, body) -> l
 def _apply_route(session, route, router_config, body, scope, file, replies) -> None:
     """Give the session its route: the policy, the prefetched calls, the distress handling."""
     session.route = route
-    session.route_policy = combined(route, pins_place=bool(places_in(body.query)))
+    session.route_policy = combined(route, pins_place=bool(places_in(body.query)),
+                                    torn=file is None and is_torn(body.query, route))
     session.prefetch = [("advisor_search", arguments) for arguments in
                         prefetch_searches(route, session.route_policy, router_config, body.query)]
     if file is not None:

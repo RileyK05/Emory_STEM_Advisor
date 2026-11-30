@@ -329,14 +329,16 @@ POLICIES: dict[str, Policy] = {
 # One fixed line per kind for the research prompt, appended after the voice note.
 PROMPT_NOTES = {
     "choice": "This question asks for a recommendation. Lead with what actually separates the "
-              "options, lay out honest tradeoffs (workload, prerequisites, flexibility, and who "
-              "each path suits), and commit to a concrete starting pick rather than hedging. You "
+              "options and lay out honest tradeoffs (workload, prerequisites, flexibility, and who "
+              "each path suits), and commit to a concrete starting pick rather than hedging, "
+              "unless a THE STUDENT IS TORN section follows. You "
               "may add one perspective block of general advice (broader framing or tradeoff): "
               "no numbers, %, $, course codes or Emory rules in it, and no evidence_ids.",
     "career_outlook": "This question is about careers, pay or the job market. Search career data "
-                      "first (advisor_search with kind=career_reference) and give its numbers, "
-                      "dates and geography in fact blocks that cite it. Meet career worry "
-                      "plainly and realistically—neither lecturing nor brushing it off. Then you "
+                      "first (advisor_search with kind=career_reference) and give the pay figure "
+                      "that answers them, with its date and geography, in fact blocks that cite "
+                      "it. Meet career worry plainly and realistically, neither lecturing nor "
+                      "brushing it off. Then you "
                       "may add up to two perspective blocks of practical career leverage "
                       "(fundamentals, projects, internships, alumni networks) without inventing "
                       "job odds: no numbers, %, $, course codes or Emory rules, and no evidence_ids.",
@@ -357,7 +359,8 @@ IMMIGRATION_NOTE = (
 TIER_NOTES = {
     "steady": "Distress: the student is upset about a school situation, not at risk. Research and "
               "answer as usual. Open your first block with one calm, human sentence that names "
-              "what they're facing, then give the single most useful next step. Do not mention "
+              "what they're facing and states nothing about dates, deadlines or what is still "
+              "possible; the facts follow it. Then give the single most useful next step. Do not mention "
               "counseling, CAPS, hotlines or police: a student venting about a class wants help "
               "with the class.",
     "check_in": "Distress: the student said something that may point past school. Respond the way "
@@ -374,7 +377,32 @@ TIER_NOTES = {
 }
 
 
-def combined(route: Route, *, pins_place: bool = False) -> Policy:
+# A student unsure of their own direction: can't choose, pushed by family, doubting
+# or wanting out of a path. Their words, not a request to compare two named options.
+TORN = re.compile(
+    r"\b(?:idk|dunno|i (?:do ?n['’]?t|dont) know|not sure|unsure|no idea|torn|conflicted|"
+    r"on the fence|stuck between|second[- ]guessing|"
+    r"can['’]?t (?:pick|decide|choose|figure)|"
+    r"(?:parents?|mom|dad|family) (?:wants?|expects?|(?:is|are) (?:making|pushing|forcing)|keeps?)|"
+    r"thinking (?:about|of) (?:dropp|switch|quitt|chang|leav)ing|"
+    r"(?:hate|regret|don['’]?t like|doubting) my major|picked (?:the )?wrong|wrong major|"
+    r"is (?:that|it|this) (?:dumb|stupid|a mistake)|what (?:should|do) i do)\b", re.IGNORECASE)
+_TORN_KINDS = frozenset({"choice", "career_outlook", "study_and_wellbeing"})
+
+
+def is_torn(question: str | None, route: Route | None = None) -> bool:
+    """The student is unsure of their direction, so the reply maps options and asks.
+
+    With a route, the turn must also be calm or steady advising: "idk what the
+    prereq for CS 253 is" is a lookup, and a distress tier has its own reply.
+    """
+    if not TORN.search(question or ""):
+        return False
+    return route is None or (route.distress in {"calm", "steady"}
+                             and bool(_TORN_KINDS & set(route.categories)))
+
+
+def combined(route: Route, *, pins_place: bool = False, torn: bool = False) -> Policy:
     """Permissions and obligations add up across the route's kinds.
 
     A check_in or support turn allows no general advice and drops the search and
@@ -384,19 +412,24 @@ def combined(route: Route, *, pins_place: bool = False) -> Policy:
     When the map under the reply pins a building the question names, the prompt
     tells the model to say where it is; no record cites a map pin, so that one
     sentence is general advice, which a records-only route would always refuse.
+
+    A torn student (is_torn) gets options and a question back, not pay figures:
+    the search and citation obligations go, and so does the narrowed search scope.
     """
     kinds = [k for k in route.categories if k in POLICIES]
-    lenient = route.distress in {"check_in", "support"}
+    free = route.distress in {"check_in", "support"}
+    lenient, torn = free, torn and not free
+    free = free or torn
     # A default scope only when every substantive kind wants the same one: a
     # career question that also asks about a major still searches everything.
     scopes = {POLICIES[k].search_kind for k in kinds if k not in {"smalltalk", "out_of_scope"}}
     return Policy(
-        search_kind=next(iter(scopes)) if len(scopes) == 1 else None,
+        search_kind=next(iter(scopes)) if len(scopes) == 1 and not torn else None,
         perspective_blocks=0 if lenient else
         max([int(pins_place), *(POLICIES[k].perspective_blocks for k in kinds)]),
-        must_search=frozenset() if lenient else
+        must_search=frozenset() if free else
         frozenset().union(*(POLICIES[k].must_search for k in kinds)),
-        must_cite_kinds=frozenset() if lenient else
+        must_cite_kinds=frozenset() if free else
         frozenset().union(*(POLICIES[k].must_cite_kinds for k in kinds)))
 
 

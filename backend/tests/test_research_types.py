@@ -600,7 +600,7 @@ def test_entry_point_claims_need_a_read_course_without_prerequisites():
 
 
 # The system prompt counts toward the bound; these fixture budgets track its size.
-@pytest.mark.parametrize("prompt_bytes,workspace_loaded", [(18200, False), (19200, False), (52200, True)])
+@pytest.mark.parametrize("prompt_bytes,workspace_loaded", [(19000, False), (20000, False), (53000, True)])
 @pytest.mark.parametrize("scope_status,edition,notice", [
     ("historical", "2025-26", "historical_source"),
     ("unknown", None, "edition_not_recorded"),
@@ -949,7 +949,7 @@ def test_finish_request_retains_declared_candidate_program_evidence(support):
                               program_handles=("h_a",)),))
     session = SimpleNamespace(
         settings=replace(load_settings(), research_max_prompt_bytes=(
-            22900 if support == "preparation" else 16000 if support == "oversized_preparation" else 18900)),
+            23700 if support == "preparation" else 16800 if support == "oversized_preparation" else 19700)),
         store=SimpleNamespace(evidence=lambda _run: records), run=SimpleNamespace(run_id=uuid4()),
         active=[r.evidence_id for r in records], state=state, entity_evidence={"h_a": {"e20"}},
         scope=SimpleNamespace(sources={}, programs={}),

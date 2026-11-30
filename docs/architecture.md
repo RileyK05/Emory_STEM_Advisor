@@ -1701,7 +1701,14 @@ checklist, tracker, comparison or overview, per `artifact_pipeline.code_built_te
 gets a smaller budget (`RESEARCH_FILE_*`) instead of the advice budget: code reads
 the named programs before round one, and the reply only introduces the file,
 described from a fixed account of what that template holds. A perspective block cites nothing and states no number, course
-code or Emory rule; it is rendered with a "General advice:" label. Distress
+code or Emory rule; it carries no citation chips and, since 2026-11-30, no label.
+A torn student (`question_router.is_torn`: unsure of their direction, on a calm
+or steady advising turn) gets `TORN_NOTE` appended to the prompt: the reply maps
+how the paths fit together and ends with one or two questions instead of a
+verdict, and the route's search and citation obligations are dropped for that
+turn. `research_final.plain_text` removes label openers ("Short answer:") and
+em dashes, and `with_follow_ups` ends the reply with a follow-up the model
+filed under `unresolved_questions`. Distress
 escalates over turns instead of referring on the first sign: `steady` and
 `check_in` get a normal answer with no counseling contacts (code strips any the
 model writes; `check_in` ends with a human "how are you doing?"), `support`

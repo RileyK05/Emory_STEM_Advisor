@@ -2029,7 +2029,7 @@ test('saved research answers retain partial notices and exact citation navigatio
   const summary = {
     conversationId: 'research-1',
     title: 'Research options',
-    lastSequence: 2,
+    lastSequence: 3,
     pendingRequestId: null,
     createdAt,
     updatedAt: createdAt,
@@ -2077,6 +2077,31 @@ test('saved research answers retain partial notices and exact citation navigatio
         },
         createdAt,
       },
+      // A reply that ends with its own follow-up: the question is asked once, with no warning.
+      {
+        sequence: 3,
+        requestId: 'follow-up-request',
+        role: 'assistant',
+        text: 'These two paths fit together.\n\nWhat year are you in?',
+        status: 'answer',
+        evidence: {
+          type: 'answer',
+          citations: [],
+          contextBlock: [],
+          traceId: 'follow-up-trace',
+          turnReferences: [],
+          research: {
+            runId: 'run-2',
+            outcome: 'information',
+            completeness: 'partial',
+            blocks: [
+              { kind: 'question', text: 'What year are you in?', evidenceIds: [], citationNumbers: [], candidateIds: [] },
+            ],
+            unresolvedQuestions: ['What year are you in?'],
+          },
+        },
+        createdAt,
+      },
     ],
   };
   const effectiveFlags = { memory_inspector: true, advising_summary_export: true };
@@ -2090,6 +2115,8 @@ test('saved research answers retain partial notices and exact citation navigatio
     await page.getByText('Which catalog year did you start under?', { exact: true }).waitFor();
     // A research note about the student is not shown to them.
     assert.equal(await page.getByText('Does the student prefer the BA?').count(), 0);
+    assert.equal(await page.getByText('What year are you in?').count(), 1);
+    assert.equal(await page.getByText('Parts of this answer couldn’t be fully checked.').count(), 1);
     await page.getByRole('button', { name: 'Linear Algebra Primer section 2.1', exact: true }).click();
     assert.equal(
       await page.getByRole('figure', { name: 'Cited passage' }).locator('blockquote').innerText(),
