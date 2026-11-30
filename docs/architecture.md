@@ -1717,21 +1717,26 @@ asks a level deeper, until the student asks for the pick.
 Public web search (2026-11-30, off unless `WEB_SEARCH_ENABLED`) covers what
 Emory's records cannot say: what a field is, national admissions and hiring
 figures, how students in a position handle it. The question router decides
-where: `web_allowed` is true only on a calm or steady turn that is about a
-career or is a torn student's, never on a course, requirement or policy
-lookup, a file turn or a distress tier, and on other turns the tool is not in
-the registry at all. `advisor_web_search` takes a short query the model wrote
+where: `web_allowed` is true only on a calm or steady advice turn (a career
+question, a choice between paths, a torn student), never on a turn that is
+only a course, requirement or policy lookup, a file turn or a distress tier,
+and on other turns the tool is not in the registry at all. `advisor_web_search` takes a short query the model wrote
 (`web_query_problem` refuses the student's own message, an address or a long
 number), calls the `WebSearchProvider` seam (Ollama Cloud `/api/web_search`),
 keeps the passages of each page that share the most words with the query, and
-registers them with `ResearchStore.acquire_web` as evidence of kind `web`.
-Those records are snapshots only: they are outside the run's source manifest
-and are never written to `sources` or `chunks`. They are cited like any
-evidence, so the fact-support checks run on them, and
-`web_support_problems` rejects a block that cites one and names a course
-code or an Emory rule, or that retells one person's account or names the
-forum. The response marks them with `sourceUrl`, the chat shows a Web tag
-and a link, and the applicability notice covers Emory's sources only. A turn
+registers them with `ResearchStore.acquire_web` as evidence of one of two
+kinds, which are weighed differently. `web` is a published page and can stand
+behind a fact. `word_of_mouth` is people talking (`web_page_kind`: a forum or
+personal-post site by its address, or any page with a passage written in the
+first person); it is unverified, useful for ideas and nothing more, so only a
+`perspective` block may cite it, the block must say whose view it is, and it
+carries no figure. Both are snapshots only: they are outside the run's source
+manifest and are never written to `sources` or `chunks`.
+`web_support_problems` holds these rules and also rejects any block that
+cites either kind and names a course code or an Emory rule, or that retells
+one person's account. The response marks them with `sourceUrl` and
+`sourceKind`, the chat shows a Web or Word of mouth tag and a link, and the
+applicability notice covers Emory's sources only. A turn
 makes at most `WEB_SEARCH_MAX_CALLS` searches. Distress
 escalates over turns instead of referring on the first sign: `steady` and
 `check_in` get a normal answer with no counseling contacts (code strips any the

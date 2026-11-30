@@ -181,13 +181,14 @@ def test_web_search_provider(status, body, found, error):
 
 
 @pytest.mark.parametrize(("kinds", "distress", "torn", "allowed"), [
-    # Careers, and a student working out their direction, may reach past Emory's records...
+    # Advice may reach past Emory's records: a career, a choice between paths, a torn student...
     ({"career_outlook"}, "calm", False, True),
     ({"career_outlook", "institutional"}, "steady", False, True),
-    ({"choice", "institutional"}, "calm", True, True),
-    # ...a course, requirement or policy question may not, and neither may a distress tier.
+    ({"choice", "institutional"}, "calm", False, True),
+    ({"study_and_wellbeing"}, "calm", True, True),
+    # ...a course, requirement or policy lookup may not, and neither may a distress tier.
     ({"institutional"}, "calm", False, False),
-    ({"choice", "institutional"}, "calm", False, False),
+    ({"study_and_wellbeing", "institutional"}, "calm", False, False),
     ({"career_outlook"}, "check_in", False, False),
     ({"choice"}, "support", True, False),
 ])
@@ -206,31 +207,78 @@ def test_the_route_decides_which_turns_may_search_the_web(kinds, distress, torn,
         assert ("\nWEB SEARCH\n" in prompt) is (web is not None)
 
 
-WEB, EMORY = "e1", "e2"
+WEB, EMORY, TALK = "e1", "e2", "e3"
 
 
-@pytest.mark.parametrize(("text", "cites", "problem"), [
-    # What the web is for: a field, a national figure, how students in a spot handle it.
-    ("Medical schools admit students from every major, AAMC reports.", (WEB,), None),
-    ("Students in this position often spread the lab sciences across more terms.", (WEB,), None),
+@pytest.mark.parametrize(("kind", "text", "cites", "problem"), [
+    # What a published page is for: a field, a national figure.
+    ("fact", "Medical schools admit students from every major, AAMC reports.", (WEB,), None),
+    ("fact", "Students in this position often spread the lab sciences across more terms.",
+     (WEB,), None),
+    ("perspective", "The lab sciences are easier to carry spread across more terms.", (WEB,), None),
     # Emory's courses and rules need Emory's records, in a block of their own.
-    ("Take CHEM 150 first, as most applicants do.", (WEB,), "cannot name a course"),
-    ("Take CHEM 150 first, as most applicants do.", (WEB, EMORY), "cannot name a course"),
-    ("Emory requires 124 credit hours to graduate.", (WEB,), "cannot name a course"),
-    ("CHEM 150 comes before CHEM 202.", (EMORY,), None),
-    # A forum is read for the approach, never retold or named.
-    ("One student said they took organic chemistry over the summer.", (WEB,), "one person's story"),
-    ("People on Reddit suggest stressing the math background.", (WEB,), "one person's story"),
+    ("fact", "Take CHEM 150 first, as most applicants do.", (WEB,), "cannot name a course"),
+    ("fact", "Take CHEM 150 first, as most applicants do.", (WEB, EMORY), "cannot name a course"),
+    ("fact", "Emory requires 124 credit hours to graduate.", (WEB,), "cannot name a course"),
+    ("fact", "CHEM 150 comes before CHEM 202.", (EMORY,), None),
+    # Word of mouth is what other people say: an idea in general advice, said as theirs.
+    ("perspective", ("Students who did both often start chemistry early and leave physics "
+                     "for later, and say the premed requirements fit that way."), (TALK,), None),
+    ("perspective", "People on Reddit suggest stressing the math background.", (TALK,), None),
+    ("perspective", "Working data scientists say most of the job is cleaning data.", (TALK, WEB),
+     None),
+    # It is never a fact, never the advisor's own claim, and never a source of figures.
+    ("fact", "Students who did both often start chemistry early.", (TALK,),
+     "block cannot cite it"),
+    ("judgment", "Students who did both often start chemistry early.", (TALK, EMORY),
+     "block cannot cite it"),
+    ("perspective", "Starting chemistry early keeps the later years open.", (TALK,),
+     "whose view it is"),
+    ("perspective", "Students say a 3.7 is the floor for a math major.", (TALK,), "no figure"),
+    ("perspective", "Students say most of them take CHEM 150 first.", (TALK,),
+     "cannot name a course"),
+    # Neither kind is retold as one person's story.
+    ("fact", "One student said they took organic chemistry over the summer.", (WEB,),
+     "one person's story"),
+    ("perspective", "One published account says the author wishes he had applied sooner.",
+     (TALK,), "one person's story"),
+    ("perspective", "Another working data scientist describes projects that run for months.",
+     (TALK,), "one person's story"),
+    ("fact", "A working week described by a data scientist at a retailer mixes meetings.",
+     (WEB,), "one person's story"),
 ])
-def test_a_web_page_backs_no_emory_fact_and_no_retold_story(text, cites, problem):
+def test_a_web_page_backs_no_emory_fact_and_word_of_mouth_backs_only_ideas(
+        kind, text, cites, problem):
     from types import SimpleNamespace
 
     from app.generation.answer_checks.policy_facts import web_support_problems
 
     records = {WEB: SimpleNamespace(source_kind="web"),
+               TALK: SimpleNamespace(source_kind="word_of_mouth"),
                EMORY: SimpleNamespace(source_kind="institutional_catalog")}
-    problems = web_support_problems(_decision(("fact", text, cites)), records)
+    problems = web_support_problems(_decision((kind, text, cites)), records)
     assert (problem is None and not problems) or any(problem in p for p in problems), problems
+
+
+PUBLISHED = "Medical schools admit students from every major. Applicants need the sciences."
+OWN_ACCOUNT = "I started chemistry in my first year and it kept my junior year open for me."
+
+
+@pytest.mark.parametrize(("url", "passages", "kind"), [
+    ("https://students-residents.aamc.org/choosing-medical-career/majors", [PUBLISHED], "web"),
+    ("https://www.bls.gov/ooh/math/mathematicians-and-statisticians.htm", [], "web"),
+    # A forum or a place for personal posts, by its address...
+    ("https://www.reddit.com/r/premed/comments/abc/math_major", [PUBLISHED], "word_of_mouth"),
+    ("https://forums.studentdoctor.net/threads/math-major.1/", [], "word_of_mouth"),
+    ("https://talk.collegeconfidential.com/t/premed-and-math/1", [], "word_of_mouth"),
+    ("https://www.example.edu/forum/threads/premed-math", [], "word_of_mouth"),
+    # ...and anywhere else, a page someone wrote about themselves.
+    ("https://www.example.test/blog/what-i-do", [PUBLISHED, OWN_ACCOUNT], "word_of_mouth"),
+])
+def test_a_page_of_people_talking_is_word_of_mouth(url, passages, kind):
+    from app.advising.research_store import web_page_kind
+
+    assert web_page_kind(url, passages) == kind
 
 
 @pytest.mark.parametrize(("query", "asked", "sent"), [
@@ -287,6 +335,11 @@ CAREER_FACT = ("fact", "Software developers earn a median wage of about that muc
     ({"choice"}, _decision(("perspective", "The deadline matters most.", ())), set(), {},
      "cannot state"),
     ({"choice"}, _decision(("perspective", "Projects matter.", ("e1",))), set(), {}, "cites nothing"),
+    # A web passage is the one thing it may cite (what it may then say: web_support_problems).
+    ({"choice"}, _decision(("perspective", "Students say projects matter.", ("e9",))), set(),
+     {"web": {"e9"}}, None),
+    ({"choice"}, _decision(("perspective", "Students say projects matter.", ("e1", "e9"))), set(),
+     {"web": {"e9"}}, "cites nothing"),
 ])
 def test_general_advice_policy(kinds, decision, searched, found, problem):
     from app.generation.question_router import Route

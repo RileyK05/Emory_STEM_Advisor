@@ -34,6 +34,7 @@ from app.advising.research_store import (
 from app.advising.research_types import (
     MAX_DECISION_TEXT_BYTES,
     MAX_DECISION_WORDS,
+    WEB_KINDS,
     BlockKind,
     DecisionBlock,
     FinalDecision,
@@ -84,7 +85,7 @@ from app.tools.registry import (
 )
 from app.util.digest import json_digest
 
-RESEARCH_TOOLS_VERSION = "31"
+RESEARCH_TOOLS_VERSION = "32"
 
 
 def _course_code(value: str) -> str:
@@ -1031,12 +1032,18 @@ class ResearchSession:
         for evidence_id in result.evidence_ids:
             record = records[evidence_id]
             page = found.setdefault(record.source_id, {
-                "title": record.title, "site": record.publisher, "evidence_ids": []})
+                "title": record.title, "site": record.publisher,
+                "source_kind": record.source_kind, "evidence_ids": []})
             page["evidence_ids"].append(evidence_id)
         return ResearchResult(
             data={"evidence_ids": list(result.evidence_ids), "pages": list(found.values())},
-            limitations=[("Web pages are not Emory records: cite them in blocks of their own, "
-                          "with no course code or Emory rule in the block.")])
+            limitations=[
+                ("Web pages are not Emory records: cite them in blocks of their own, with no "
+                 "course code or Emory rule in the block."),
+                *([("Pages with source_kind=word_of_mouth are what other people say, "
+                    "unverified: only a perspective block may cite them.")]
+                  if any(page["source_kind"] == "word_of_mouth" for page in found.values())
+                  else [])])
 
     def browse(self, value, _scope):
         from app.advising.research_repository import list_programs
@@ -1888,6 +1895,8 @@ class ResearchSession:
                 found.setdefault("career_reference", set()).add(record.evidence_id)
             elif record.source_kind in policy:
                 found.setdefault("policy", set()).add(record.evidence_id)
+            elif record.source_kind in WEB_KINDS:
+                found.setdefault("web", set()).add(record.evidence_id)
         return found
 
     def _disclose(self, decision):
@@ -2127,7 +2136,8 @@ class ResearchSession:
                 "field or career is, national admissions or hiring figures, how students in a "
                 "position handle it. Never for Emory courses, requirements, policies or deadlines. "
                 "query is a few words of your own about the topic, never the student's message. "
-                "Returns passages as evidence with source_kind=web."),
+                "Returns passages as evidence: source_kind=web for a published page, "
+                "source_kind=word_of_mouth for people talking, which only a perspective block cites."),
                 WebSearchInput, self.web_search, ()))
         if self.workspace is not None:
             entries[0:0] = [

@@ -7,6 +7,7 @@ from uuid import UUID
 
 from app.advising.research_types import (
     MAX_QUESTIONS_PER_TURN,
+    WEB_KINDS,
     DecisionBlock,
     EvidenceRecord,
     FinalDecision,
@@ -45,7 +46,7 @@ from app.generation.answer_checks.safety import (
 from app.llm.base import Usage
 from app.retrieval.types import CitedChunk
 
-RESEARCH_PROMPT_VERSION = "research-66"
+RESEARCH_PROMPT_VERSION = "research-67"
 RESEARCH_RENDER_VERSION = "research-1"
 _MARKER = re.compile(r"\[\s*(?:e\d+|\d+(?:\s*[,;-]\s*\d+)*)\s*\]", re.IGNORECASE)
 
@@ -211,7 +212,8 @@ def validate_final(decision: FinalDecision, state: ResearchState | None,
                                            artifact_expected=artifact_expected)
                    if decision.blocks else [])
                 + grading_rule_problems(decision, grading_rules)
-                + perspective_content_problems(decision)
+                + perspective_content_problems(
+                    decision, [e.evidence_id for e in evidence if e.source_kind in WEB_KINDS])
                 + validate_evidence_references(decision, supplied & records.keys())
                 + validate_candidate_references(decision, set(candidates)))
     if not decision.blocks:

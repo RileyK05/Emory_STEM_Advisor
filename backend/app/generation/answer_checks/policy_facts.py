@@ -4,6 +4,7 @@ import re
 from collections.abc import Sequence
 
 from app.advising.research_types import (
+    WEB_KINDS,
     FinalDecision,
 )
 from app.atlas.designations import caveat_sentence
@@ -28,32 +29,62 @@ _WEB_EMORY_RULE = re.compile(
     r"prerequisites?|credit hours?|catalog|registrar)\b|"
     r"\b(?:requires?|requirements?|polic(?:y|ies)|deadlines?|prerequisites?)\b[^.]*\bEmory\b",
     re.IGNORECASE)
-# One person's account retold, or the forum it came from.
+# One person's account retold.
 _WEB_RETOLD = re.compile(
-    r"\b(?:one|a|an|another) (?:student|user|poster|applicant|redditor|commenter|person) "
-    r"(?:said|says|wrote|posted|shared|reported|described|mentioned)\b|"
-    r"\breddit\b|student doctor network|\bsdn\b|\bquora\b", re.IGNORECASE)
+    r"\b(?:one|a|an|another) (?:[a-z-]+ ){0,2}(?:student|user|poster|applicant|redditor|"
+    r"commenter|person|author|writer|blogger|practitioner|account|post|scientist|engineer|"
+    r"developer|graduate|major) (?:said|says|wrote|writes|posted|shared|shares|reported|"
+    r"reports|described|describes|mentioned|mentions|recalls|credits)\b|"
+    r"\b(?:the|that|this) (?:same )?(?:author|account|poster|writer|blogger)\b|"
+    r"\b(?:described|told|written|recounted|shared) by (?:a|an|one)\b", re.IGNORECASE)
+# Whose view word of mouth is: the block has to say it is other people's.
+_SAID_BY_OTHERS = re.compile(
+    r"\b(?:students?|people|pre-?meds?|majors|applicants|graduates|grads|alumni|others|"
+    r"folks|peers|upperclassmen|forums?|online|those who|anyone who|word of mouth|"
+    r"practitioners|professionals|[a-z]+ists|engineers|developers|analysts|interns)\b",
+    re.IGNORECASE)
+# A figure passed on from talk: a percentage, a dollar amount, or any number past one digit.
+_TALK_FIGURE = re.compile(r"[%$]|\d[\d.,]*\d")
 
 
 def web_support_problems(decision: FinalDecision, records) -> list[str]:
-    """What a web passage may stand behind: no Emory course or rule, and no retold story.
+    """What a web search's passages may stand behind, by the kind of page.
 
-    Web search is for what Emory's records cannot say (how a career works, national
-    figures, how students in a position handle it). A course code or an Emory rule
-    needs an Emory record, in a block of its own, so the two never blur; and a
-    forum post is read for the approach, not repeated as one person's account.
+    A published page (`web`) says what Emory's records cannot: how a career
+    works, national figures. It backs no course code and no Emory rule, which
+    need an Emory record in a block of their own, so the two never blur.
+
+    Word of mouth (`word_of_mouth`: a forum thread, a personal account) is what
+    other people say. It is good for ideas and is weighed as that: only a
+    perspective block cites it, the block says whose view it is, and it carries
+    no figure, course or Emory rule. Neither kind is retold as one person's story.
     """
     problems = []
     for block in decision.blocks:
-        if not any(records[e].source_kind == "web" for e in block.evidence_ids if e in records):
+        cited = {e: records[e].source_kind for e in block.evidence_ids
+                 if e in records and records[e].source_kind in WEB_KINDS}
+        if not cited:
             continue
         if canonical_codes_in(block.text) or _WEB_EMORY_RULE.search(block.text):
             problems.append("a block that cites a web page cannot name a course or state an "
                             "Emory rule; say those in their own block, citing an Emory record")
         if _WEB_RETOLD.search(block.text):
-            problems.append("from a forum or personal account give what students in this "
-                            "position do and how they manage it, not one person's story, and "
-                            "do not name the site")
+            problems.append("from a personal account give what people in this position do and "
+                            "how they manage it, across accounts, not one person's story")
+        if block.kind == "perspective" and _TALK_FIGURE.search(block.text):
+            problems.append("general advice carries no figure: take the idea and leave the "
+                            "numbers to a fact block that cites a published source")
+        talk = sorted(e for e, kind in cited.items() if kind == "word_of_mouth")
+        if not talk:
+            continue
+        if block.kind != "perspective":
+            problems.append(f"{', '.join(talk)} is word of mouth (source_kind=word_of_mouth): "
+                            f"what other people say, not a verified fact, so a {block.kind} "
+                            "block cannot cite it. Move what it says into a perspective block "
+                            "that cites it and says this is what people in that position say")
+        elif not _SAID_BY_OTHERS.search(block.text):
+            problems.append("a block citing word of mouth says whose view it is: what students "
+                            "or people in this position say or do, not a fact of your own")
     return list(dict.fromkeys(problems))
 
 

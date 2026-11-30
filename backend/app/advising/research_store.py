@@ -26,6 +26,8 @@ student memory. The rules this module enforces:
 from __future__ import annotations
 
 import hashlib
+import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -98,6 +100,38 @@ class Acquired:
     source: SourcePin
     entity_refs: tuple[str, ...] = ()
     complete: bool = True
+
+
+# Sites where the text is people talking: forums, question boards, personal posts.
+_TALK_SITES = ("reddit.com", "quora.com", "studentdoctor.net", "collegeconfidential.com",
+               "thegradcafe.com", "physicsforums.com", "stackexchange.com", "premed101.com",
+               "wallstreetoasis.com", "teamblind.com", "ycombinator.com", "medium.com",
+               "substack.com", "youtube.com", "dev.to")
+_TALK_HOST = re.compile(r"(?:^|\.)(?:forums?|community|communities|talk|discuss)\.")
+_TALK_PATH = re.compile(r"/(?:forums?|threads?|discussions?|comments)/", re.IGNORECASE)
+_FIRST_PERSON = re.compile(r"\b(?:i|i['’](?:m|ve|d|ll)|my|me|myself|mine)\b", re.IGNORECASE)
+# The share of a passage's words that are "I" or "my" past which it is someone's own
+# account. Measured on live pages, 2026-11-30: published pages (AAMC, BLS, university
+# advising) stay under 1%, a first-person FAQ reaches 2.8%, personal posts run 3-10%.
+_FIRST_PERSON_SHARE = 0.03
+
+
+def web_page_kind(url: str, passages: Sequence[str] = ()) -> str:
+    """`word_of_mouth` for a page of people talking, `web` for any other public page.
+
+    The two are weighed differently: a published page can stand behind a fact,
+    while word of mouth is what other people say, good for ideas and nothing
+    more. A page is word of mouth when its site is a forum or a place for
+    personal posts, or when a passage of it is written in the first person.
+    """
+    parts = urlsplit(url)
+    host = (parts.hostname or "").casefold().removeprefix("www.")
+    if (any(host == site or host.endswith("." + site) for site in _TALK_SITES)
+            or _TALK_HOST.search(host) or _TALK_PATH.search(parts.path + "/")
+            or any(len(_FIRST_PERSON.findall(text)) >= _FIRST_PERSON_SHARE * len(text.split())
+                   for text in passages if text.split())):
+        return "word_of_mouth"
+    return "web"
 
 
 @dataclass(frozen=True)
@@ -360,7 +394,7 @@ class ResearchStore:
 
     def acquire_web(self, run_id: UUID, passages: list[WebPassage], *, query: str,
                     tool_execution_id: UUID | None = None) -> Acquisition:
-        """Register web passages as evidence of kind `web`, with the step that read them.
+        """Register web passages as `web` or `word_of_mouth` evidence, with their step.
 
         A web page is outside the run's source manifest and is not in the
         database, so there is nothing to verify it against: the saved snapshot
@@ -382,6 +416,8 @@ class ResearchStore:
             ordinal = self.conn.execute(queries.get("next_research_step_ordinal"),
                                         {"run_id": run_id}).fetchone()["ordinal"]
             issued: list[str] = []
+            kinds = {url: web_page_kind(url, [p.text for p in passages if p.url == url])
+                     for url in {p.url for p in passages}}
             for passage in passages:
                 source_id = str(uuid5(NAMESPACE_URL, passage.url))
                 digest = hashlib.sha256(passage.text.encode("utf-8")).hexdigest()
@@ -398,7 +434,8 @@ class ResearchStore:
                     site = (urlsplit(passage.url).hostname or "web").removeprefix("www.")
                     record = EvidenceRecord(
                         evidence_id=evidence_id, source_id=source_id, source_revision=0,
-                        source_kind="web", source_name=passage.title[:400], publisher=site,
+                        source_kind=kinds[passage.url],
+                        source_name=passage.title[:400], publisher=site,
                         source_url=passage.url[:2000], title=passage.title[:2000],
                         chunk_id=str(uuid5(NAMESPACE_URL, f"{passage.url}#{digest}")),
                         locator_label=site[:400], exact_text=passage.text, text_digest=digest,

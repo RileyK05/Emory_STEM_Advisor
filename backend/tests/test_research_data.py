@@ -2271,18 +2271,24 @@ def test_web_search_is_offered_by_route_and_cited_as_a_web_page(
     from tests.helpers import MODEL, collection_name, lenient_config
 
     _corpus(db, collection, tmp_path)
-    web = FakeWebSearch([WebResult("Majors and admission", "https://www.example.test/majors",
-                                   "Medical schools admit students from every major.")])
+    web = FakeWebSearch([
+        WebResult("Majors and admission", "https://www.example.test/majors",
+                  "Medical schools admit students from every major."),
+        WebResult("Math and premed", "https://forums.example.test/threads/math-premed",
+                  "Start chemistry early, everyone told me that.")])
     seen = {}
 
     def script(context, index, request):
         seen.setdefault("tools", {tool.name for tool in request.tools})
         if offered and not web.queries:
             return [ToolCall("web", "advisor_web_search", {"query": "medical school majors"})]
-        ids = [e["evidence_id"] for e in context["exact_evidence_untrusted"]
-               if e.get("source_kind") == "web"]
+        ids = {kind: [e["evidence_id"] for e in context["exact_evidence_untrusted"]
+                      if e.get("source_kind") == kind] for kind in ("web", "word_of_mouth")}
         blocks = ([{"kind": "fact", "text": "Medical schools admit students from every major.",
-                    "evidence_ids": ids}] if offered else
+                    "evidence_ids": ids["web"]},
+                   {"kind": "perspective", "evidence_ids": ids["word_of_mouth"],
+                    "text": "Students who have done it say to start chemistry early."}]
+                  if offered else
                   [{"kind": "question", "text": "Which course do you mean?"}])
         return [ToolCall("finish", "advisor_finish", {"decision": {
             "outcome": "information" if offered else "clarification",
@@ -2299,9 +2305,12 @@ def test_web_search_is_offered_by_route_and_cited_as_a_web_page(
     assert ("advisor_web_search" in seen["tools"]) is offered
     assert web.queries == (["medical school majors"] if offered else [])
     if offered:
-        [citation] = response.citations
-        assert (citation.sourceTitle, citation.sourceUrl, citation.locatorLabel) == (
-            "Majors and admission", "https://www.example.test/majors", "example.test")
+        # A published page and word of mouth are told apart all the way to the student.
+        assert [(c.sourceTitle, c.sourceUrl, c.locatorLabel, c.sourceKind)
+                for c in response.citations] == [
+            ("Majors and admission", "https://www.example.test/majors", "example.test", "web"),
+            ("Math and premed", "https://forums.example.test/threads/math-premed",
+             "forums.example.test", "word_of_mouth")]
         # The applicability notice speaks for Emory's sources only.
         assert response.applicability is None
         [step] = [s for s in ResearchStore(db, "development").steps(UUID(response.research.runId))

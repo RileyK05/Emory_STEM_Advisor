@@ -62,7 +62,12 @@ SourceKind = Literal[
     # A passage from a public web page, read on a turn the question router allows
     # web search on. Never in the run's source manifest, never Emory's word.
     "web",
+    # A passage from a forum thread or a personal account that a web search read:
+    # what other people say. Unverified, cited only by a perspective block that says so.
+    "word_of_mouth",
 ]
+# The kinds a web search reads. Neither is an Emory source.
+WEB_KINDS: frozenset[str] = frozenset({"web", "word_of_mouth"})
 
 ContentCompleteness = Literal["complete", "incomplete"]
 AssertionBasis = Literal["user_report", "assumption"]
@@ -74,8 +79,10 @@ DecisionOutcome = Literal[
     "recommendation", "information", "clarification", "insufficient_evidence", "declined"
 ]
 DecisionCompleteness = Literal["complete", "partial"]
-# `perspective` is general advice: it cites nothing and states no number, course or
-# Emory rule. Only a route that allows it (app/generation/question_router.py) may use it.
+# `perspective` is general advice: it states no number, course or Emory rule, and
+# cites nothing but what a web search read. It is the only kind of block that may
+# cite word of mouth. Only a route that allows it (app/generation/question_router.py)
+# may use it.
 BlockKind = Literal["fact", "judgment", "assumption", "limitation", "question", "perspective"]
 PreparationConclusion = Literal["blocked", "dependency_order", "unresolved"]
 
@@ -247,7 +254,8 @@ class DecisionBlock(_Strict):
     facts behind it. ``question`` needs no evidence. Text cannot escape factual
     validation by labeling itself judgment or limitation; that is a review
     responsibility, not something this schema can prove. ``perspective`` is
-    general advice: no evidence, and no numbers, course codes or Emory rules.
+    general advice: no numbers, course codes or Emory rules, and no evidence
+    except what a web search read; only it may cite word of mouth.
     """
 
     kind: BlockKind

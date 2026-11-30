@@ -2082,11 +2082,12 @@ test('saved research answers retain partial notices and exact citation navigatio
         sequence: 3,
         requestId: 'follow-up-request',
         role: 'assistant',
-        text: 'These two paths fit together [1].\n\nWhat year are you in?',
+        text: 'These two paths fit together [1].\n\nStudents who did both say to start chemistry early [2].\n\nWhat year are you in?',
         status: 'answer',
         evidence: {
           type: 'answer',
-          // A public web page, cited on a career question: marked Web, with its address.
+          // Public web pages, cited on a career question: a published page is marked Web and
+          // a forum thread Word of mouth, each with its address.
           citations: [
             {
               sourceId: 'web-1',
@@ -2095,6 +2096,15 @@ test('saved research answers retain partial notices and exact citation navigatio
               sourceUrl: 'https://example.test/majors',
               locatorLabel: 'example.test',
               chunkId: 'chunk-web-1',
+            },
+            {
+              sourceId: 'web-2',
+              sourceName: 'Math major and premed',
+              sourceTitle: 'Math major and premed',
+              sourceUrl: 'https://forum.example.test/threads/1',
+              sourceKind: 'word_of_mouth',
+              locatorLabel: 'forum.example.test',
+              chunkId: 'chunk-web-2',
             },
           ],
           contextBlock: [
@@ -2106,6 +2116,16 @@ test('saved research answers retain partial notices and exact citation navigatio
               sourceUrl: 'https://example.test/majors',
               locatorLabel: 'example.test',
               text: 'Medical schools admit students from every major.',
+            },
+            {
+              chunkId: 'chunk-web-2',
+              sourceId: 'web-2',
+              sourceName: 'Math major and premed',
+              sourceTitle: 'Math major and premed',
+              sourceUrl: 'https://forum.example.test/threads/1',
+              sourceKind: 'word_of_mouth',
+              locatorLabel: 'forum.example.test',
+              text: 'Start chem early, everyone told me that.',
             },
           ],
           traceId: 'follow-up-trace',
@@ -2149,6 +2169,10 @@ test('saved research answers retain partial notices and exact citation navigatio
       await page.getByRole('link', { name: 'Open the page' }).getAttribute('href'),
       'https://example.test/majors',
     );
+    const forumChip = page.getByRole('button', { name: 'Math major and premed forum.example.test', exact: true });
+    assert.match(await forumChip.innerText(), /word of mouth/i);
+    await forumChip.click();
+    await page.getByText('Word of mouth: what someone says online. Not checked, and not an Emory source.').waitFor();
     await page.reload();
     await page.getByRole('note').getByText('Parts of this answer couldn’t be fully checked.').waitFor();
   } finally {

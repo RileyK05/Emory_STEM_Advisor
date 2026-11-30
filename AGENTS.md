@@ -16,10 +16,12 @@ plans and `docs/audit/` the review status.
     separate seam built there too; unset, the router runs on rules only. Public
     web search (`WebSearchProvider`, `llm/websearch.py`, `WEB_SEARCH_ENABLED`) is
     a third: `question_router.web_allowed` offers `advisor_web_search` only on
-    career and torn-student turns, its passages are evidence of kind `web`
+    advice turns (career, choice, torn student), its passages are evidence of
+    kind `web` or, for forum threads and first-person accounts, `word_of_mouth`
     (never in the source manifest or the database), and
     `answer_checks/policy_facts.web_support_problems` refuses a web citation
-    under any course code or Emory rule.
+    under any course code or Emory rule and lets only a general-advice block
+    cite word of mouth.
   - `db/` — `connection.py` is the only place psycopg connects (`connect()`, and
     `connector(settings)`, the pooled factory; `DB_POOL_MAX_SIZE=0` disables
     pooling). Fresh installs apply `db/baseline/032_schema.sql`;

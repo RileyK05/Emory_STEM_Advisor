@@ -441,12 +441,13 @@ def web_allowed(route: Route, *, torn: bool = False) -> bool:
 
     Careers and a student's direction are things Emory's records often cannot
     answer: what a field is, national admissions and hiring figures, how students
-    in a position handle it. Emory's courses, requirements and policies are never
-    looked up there, so a turn that is only about those gets no web search, and a
-    distress tier gets none either.
+    in a position handle it. So an advice turn may search: a career question, a
+    choice between paths, a torn student. Emory's courses, requirements and
+    policies are never looked up there, so a turn that is only a lookup gets no
+    web search, and a distress tier gets none either.
     """
     return (route.distress in {"calm", "steady"}
-            and (torn or "career_outlook" in route.categories))
+            and (torn or bool(route.categories & {"career_outlook", "choice"})))
 
 
 def combined(route: Route, *, pins_place: bool = False, torn: bool = False) -> Policy:

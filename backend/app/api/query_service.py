@@ -13,7 +13,7 @@ from psycopg import Error as DatabaseError
 
 from app.advising.research_repository import ScopeChanged, build_scope, verify_manifest
 from app.advising.research_store import ResearchStore, RunClosed
-from app.advising.research_types import DecisionBlock, FinalDecision
+from app.advising.research_types import WEB_KINDS, DecisionBlock, FinalDecision
 from app.api import deps
 from app.api.schemas import (
     AnswerResponse,
@@ -556,7 +556,7 @@ def query_response(
             places_in(body.query, *(block["text"] for block in rendered.blocks
                                     if block["kind"] in PIN_BLOCKS)))
         web_pages = {record.source_id: record for record in store.evidence(run.run_id)
-                     if record.source_kind == "web"}
+                     if record.source_kind in WEB_KINDS}
         cited_source_ids = sorted({
             UUID(str(item.source_id)) for item in rendered.answer.citations
             if item.source_id and str(item.source_id) not in web_pages
@@ -577,6 +577,7 @@ def query_response(
             page = web_pages.get(item.sourceId)
             if page is not None:
                 item.sourceTitle, item.sourceUrl = page.title or page.source_name, page.source_url
+                item.sourceKind = page.source_kind
         on_progress({"stage": "validated"})
         return response
     except Exception as exc:

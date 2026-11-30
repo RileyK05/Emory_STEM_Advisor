@@ -12,7 +12,7 @@ from uuid import uuid5
 from zoneinfo import ZoneInfo
 
 from app.advising.research_repository import verify_sources
-from app.advising.research_types import FinalDecision
+from app.advising.research_types import WEB_KINDS, FinalDecision
 from app.generation.controller import (
     GenerationCancelled,
     ToolConversationController,
@@ -217,9 +217,10 @@ WEB_NOTE = """
 WEB SEARCH
 advisor_web_search is available on this turn. Use it for what Emory's records cannot tell a student: what a field or career actually is, national admissions or hiring figures, and how students in their position usually handle it. Anything about Emory's courses, requirements, policies or deadlines comes only from Emory records, never the web.
 - Search early, in the same rounds as your Emory reads: at most two web searches, each a short topic in your own words. Never send the student's message, name or personal details.
-- Passages come back as evidence with source_kind=web. Cite them like any evidence, in blocks of their own: a block citing a web page names no course code and states no Emory rule.
-- For a number, prefer the body that publishes it (AAMC, BLS, a professional association, a university) and say whose number it is and its year.
-- From forums and personal accounts take the approach, not the story. Say what students in this position do and how they manage it: how they spread the hard courses out, what they stress in an application. Never quote or retell one person's account, never name the site, and never treat one outcome as typical.
+- Passages come back as evidence of two kinds, and you weigh them differently.
+- source_kind=web is a published page. Cite it like any evidence, in a fact block of its own that names no course code and states no Emory rule. For a number, prefer the body that publishes it (AAMC, BLS, a professional association, a university) and say whose number it is and its year.
+- source_kind=word_of_mouth is people talking: a forum thread, a question board, someone's own account of what they did. Treat it as what other students or people in the job say. It is unverified and often wrong in the details, but it is where the ideas are: how people in this spot spread the hard courses out, what they wish they had done sooner, what they stressed in an application, what the work is like day to day. When it holds ideas this student could use, pass them on in one perspective block that cites the passages and says plainly that this is what people who have done it say, not something you checked. Give the ideas that come up, never the figures in them, never one person's story ("one author says"), and never as typical. No other kind of block may cite word of mouth, and this block is in addition to the blocks named in any section above.
+- When a search for how students handle something comes back with only published pages, your second search may ask for the talk itself (the topic plus the word forum).
 - When the web gave nothing useful, say so in a few words and answer from Emory records."""
 
 # Appended on the turns after TORN_NOTE while the conversation is still open
@@ -311,7 +312,7 @@ def _source_scope_notices(evidence):
     """
     sources = {}
     for record in evidence:
-        if record.source_kind == "web":
+        if record.source_kind in WEB_KINDS:
             continue  # a web page has no edition or cohort to be unsure of
         notices = []
         status = record.applicability_status

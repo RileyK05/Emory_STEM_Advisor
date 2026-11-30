@@ -285,3 +285,10 @@ verdict to a student who had said two sentences about themselves.
   definition to one with O*NET projections and a postings analysis, each marked
   Web. Forum pages were the weak part: the passages chosen by word overlap were
   mostly thread chatter, and the model left them uncited.
+- **Word of mouth is its own kind of evidence.** Riley's call: thread chatter
+  is useful as what other students say, a source of ideas, as long as it is
+  weighed as rumor and not as a verified fact. Forum threads and first-person
+  accounts are now `word_of_mouth`: only a general-advice block cites them, it
+  says whose view it is, and it carries no figure. The chat tags them Word of
+  mouth. The gate widened from career questions to any advice turn, because
+  "how do math majors manage premed" routes as a choice, not a career.
