@@ -13,7 +13,16 @@ plans and `docs/audit/` the review status.
     the job worker build providers, embedder, retrieval config and connection
     runtime through `app/runtime.build_runtime`. The question router's decision
     model (`DecisionProvider`, `llm/systemone.py`, `DECISION_MODEL_ID`) is a
-    separate seam built there too; unset, the router runs on rules only.
+    separate seam built there too; unset, or with `DECISION_MODEL_ENABLED=false`,
+    the router runs on its word lists only (`question_router.rule_reading`). Public
+    web search (`WebSearchProvider`, `llm/websearch.py`, `WEB_SEARCH_ENABLED`) is
+    a third: `question_router.web_allowed` offers `advisor_web_search` only on
+    advice turns (career, choice, torn student), its passages are evidence of
+    kind `web` or, for forum threads and first-person accounts, `word_of_mouth`
+    (never in the source manifest or the database), and
+    `answer_checks/policy_facts.web_support_problems` refuses a web citation
+    under any course code or Emory rule and lets only a general-advice block
+    cite word of mouth.
   - `db/` — `connection.py` is the only place psycopg connects (`connect()`, and
     `connector(settings)`, the pooled factory; `DB_POOL_MAX_SIZE=0` disables
     pooling). Fresh installs apply `db/baseline/032_schema.sql`;
@@ -71,7 +80,8 @@ plans and `docs/audit/` the review status.
   `career_occupations.toml` (hand-written SOC codes for federal pay data),
   `source_conflicts.toml` (hand-written disagreements between Emory sources that
   answers must disclose), `question_router.toml` (hand-written decision-model
-  questions and thresholds, measured by `scripts.manual.router_eval`), and
+  questions for kinds, signals and distress, with thresholds, measured by
+  `scripts.manual.router_eval`), and
   `support_replies.toml` (the crisis and support texts code publishes, the only
   places contacts appear;
   Riley checks every number before `reviewed = true`).
@@ -176,7 +186,8 @@ From `backend/`:
 ../.venv/Scripts/python -m scripts.schema_baseline       # baseline == legacy final schema, disposable DBs
 ../.venv/Scripts/python -m scripts.restore_consolidated BACKUP --data-dir NEW_DIRECTORY
 ../.venv/Scripts/python -m scripts.team_snapshot --backup FILE --maintenance-confirmed  # public data only, for teammates; never share a plain backup
-../.venv/Scripts/python -m scripts.manual.router_eval --grid      # live: decision model vs data/eval/router-cases.jsonl (kinds, careers, distress tiers)
+../.venv/Scripts/python -m scripts.manual.router_eval --grid      # live: decision model vs data/eval/router-cases.jsonl (kinds, signals, careers, distress tiers)
+../.venv/Scripts/python -m scripts.manual.router_eval --cases scripts/manual/router_edge_cases.jsonl [--rules] [--repeat 3]  # the committed edge cases; --rules scores the word lists alone
 ../.venv/Scripts/python -m scripts.manual.advising_sweep --per-family 12 --out FILE  # live answers about random courses and programs, graded from the database
 ../.venv/Scripts/python -m scripts.manual.artifact_suite generate --seed N --out CASES  # then `run --cases CASES --repeat 3 --out-dir DIR` and `report --dir DIR`; see docs/plans/artifact-test-suite.md
 ../.venv/Scripts/python -m scripts.smoke.local_model    # slow, downloads weights

@@ -110,6 +110,15 @@ param llmModelId string
 @description('Optional provider base URL (Azure OpenAI endpoint / gateway).')
 param llmBaseUrl string = ''
 
+@description('The question router\'s decision model switch. false routes every question by fixed word lists and makes no decision-model call.')
+param decisionModelEnabled bool = true
+
+@description('Decision model name on a /systemone endpoint (for example clef). Empty: no decision model, word lists only.')
+param decisionModelId string = ''
+
+@description('Base URL the /systemone path is added to. Empty: the generation endpoint (llmBaseUrl). The key is the generation key.')
+param decisionBaseUrl string = ''
+
 @description('Embedding model id. The production image preloads the default Granite model.')
 param embeddingModelId string = 'ibm-granite/granite-embedding-125m-english'
 
@@ -700,6 +709,9 @@ module apps 'modules/apps.bicep' = if (deployApps) {
     llmProvider: llmProvider
     llmModelId: llmModelId
     llmBaseUrl: llmBaseUrl
+    decisionModelEnabled: decisionModelEnabled
+    decisionModelId: decisionModelId
+    decisionBaseUrl: decisionBaseUrl
     embeddingModelId: embeddingModelId
     authMode: authMode
     adminBootstrapEmails: adminBootstrapEmails

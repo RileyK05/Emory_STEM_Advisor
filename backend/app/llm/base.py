@@ -380,6 +380,21 @@ class DecisionProvider(Protocol):
                questions: Sequence[DecisionQuestion]) -> tuple[dict[str, DecisionAnswer], Usage]: ...
 
 
+@dataclass(frozen=True)
+class WebResult:
+    """One page a web search returned: its title, address and text."""
+    title: str
+    url: str
+    content: str
+
+
+class WebSearchProvider(Protocol):
+    """Public web search for the questions the router allows it on (careers and
+    a student's direction), never for Emory courses, requirements or policy."""
+
+    def search(self, query: str, *, limit: int) -> list[WebResult]: ...
+
+
 def provider_failure_detail(exc: ProviderError, subject: str) -> str:
     """A 503 detail that blames settings only when a retry would not help."""
     if isinstance(exc, RateLimitError):

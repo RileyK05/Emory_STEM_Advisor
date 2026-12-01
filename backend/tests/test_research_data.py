@@ -2121,6 +2121,22 @@ def test_a_degree_finds_the_same_subject_under_its_other_degree(title, kind, deg
     assert {p.title for p in other_degrees(pin(title, kind, degree), catalog)} == others
 
 
+def test_a_program_finds_the_neighbours_that_name_its_courses(db, collection, tmp_path):
+    from app.generation.research_tools import related_programs
+
+    _corpus_ids, scope, _store, _run_row = _run(db, collection, tmp_path)
+    pins = {pin.title: pin for pin in scope.programs.values()}
+    major, minor = pins["Computer Science (BS)"], pins["Computer Science (Minor)"]
+    # The minor names three of the major's courses, but it is the same subject...
+    assert related_programs(db, major, scope.programs.values()) == []
+    # ...under another subject's name it is a neighbour, with the courses they share.
+    neighbour = replace(minor, title="Data Science (Minor)")
+    assert related_programs(db, major, [major, neighbour]) == [
+        (neighbour, ["CS 170", "CS 370", "MATH 111"])]
+    # A program that shares none of them is not one.
+    assert related_programs(db, neighbour, [neighbour]) == []
+
+
 def test_a_program_question_gets_citable_requirement_lines(db, collection, tmp_path):
     from app.config import load_settings
     from app.generation.research_tools import CoursesInput, ResearchSession
@@ -2238,6 +2254,68 @@ def test_the_router_reads_the_turn_before_and_steps_in_when_it_comes_up_again(
     assert second["latest_message"] == "honestly nothing matters. can I retake a course?"
     assert second["previous_student_message"] == "what's the point of anything"
     assert "previous_advisor_reply" in second
+
+
+@pytest.mark.parametrize(("scores", "offered"), [
+    ({"career_outlook": 0.9}, True),
+    # A course question never reaches the web: the tool is not there to call.
+    ({"institutional": 0.9}, False),
+])
+def test_web_search_is_offered_by_route_and_cited_as_a_web_page(
+        db, collection, monkeypatch, tmp_path, scores, offered):
+    from app.api.query_service import query_response
+    from app.api.schemas import QueryRequest
+    from app.config import load_settings
+    from app.llm.base import ToolCall, WebResult
+    from tests.fakes import FakeDecisionProvider, FakeEmbedder, FakeWebSearch
+    from tests.helpers import MODEL, collection_name, lenient_config
+
+    _corpus(db, collection, tmp_path)
+    web = FakeWebSearch([
+        WebResult("Majors and admission", "https://www.example.test/majors",
+                  "Medical schools admit students from every major."),
+        WebResult("Math and premed", "https://forums.example.test/threads/math-premed",
+                  "Start chemistry early, everyone told me that.")])
+    seen = {}
+
+    def script(context, index, request):
+        seen.setdefault("tools", {tool.name for tool in request.tools})
+        if offered and not web.queries:
+            return [ToolCall("web", "advisor_web_search", {"query": "medical school majors"})]
+        ids = {kind: [e["evidence_id"] for e in context["exact_evidence_untrusted"]
+                      if e.get("source_kind") == kind] for kind in ("web", "word_of_mouth")}
+        blocks = ([{"kind": "fact", "text": "Medical schools admit students from every major.",
+                    "evidence_ids": ids["web"]},
+                   {"kind": "perspective", "evidence_ids": ids["word_of_mouth"],
+                    "text": "Students who have done it say to start chemistry early."}]
+                  if offered else
+                  [{"kind": "question", "text": "Which course do you mean?"}])
+        return [ToolCall("finish", "advisor_finish", {"decision": {
+            "outcome": "information" if offered else "clarification",
+            "completeness": "complete", "blocks": blocks}})]
+
+    provider = _research_provider(monkeypatch, script)
+    settings = replace(load_settings(), llm_provider="openai", llm_model_id="fake",
+                       tools_enabled=True, routing_enabled=False, embedding_model_id=MODEL,
+                       db_pool_max_size=0)
+    response = query_response(
+        QueryRequest(query="is medicine a good career", collectionId=collection_name(db, collection)),
+        db, settings, lenient_config(), FakeEmbedder(8), provider,
+        decider=FakeDecisionProvider(scores, {"career_field": {"none": 1.0}}), web_search=web)
+    assert ("advisor_web_search" in seen["tools"]) is offered
+    assert web.queries == (["medical school majors"] if offered else [])
+    if offered:
+        # A published page and word of mouth are told apart all the way to the student.
+        assert [(c.sourceTitle, c.sourceUrl, c.locatorLabel, c.sourceKind)
+                for c in response.citations] == [
+            ("Majors and admission", "https://www.example.test/majors", "example.test", "web"),
+            ("Math and premed", "https://forums.example.test/threads/math-premed",
+             "forums.example.test", "word_of_mouth")]
+        # The applicability notice speaks for Emory's sources only.
+        assert response.applicability is None
+        [step] = [s for s in ResearchStore(db, "development").steps(UUID(response.research.runId))
+                  if s["action_kind"] == "web_search"]
+        assert step["details"]["query"] == "medical school majors"
 
 
 def test_a_career_route_searches_career_data_before_the_first_round(

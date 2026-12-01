@@ -13,7 +13,7 @@ from psycopg import Error as DatabaseError
 
 from app.advising.research_repository import ScopeChanged, build_scope, verify_manifest
 from app.advising.research_store import ResearchStore, RunClosed
-from app.advising.research_types import DecisionBlock, FinalDecision
+from app.advising.research_types import WEB_KINDS, DecisionBlock, FinalDecision
 from app.api import deps
 from app.api.schemas import (
     AnswerResponse,
@@ -45,6 +45,7 @@ from app.generation.question_router import (
     asks_immigration,
     combined,
     distress_tier,
+    is_torn,
     load_router_config,
     load_support_replies,
     only_about_memory,
@@ -52,6 +53,8 @@ from app.generation.question_router import (
     only_out_of_scope,
     prefetch_searches,
     route_question,
+    still_deciding,
+    web_allowed,
 )
 from app.generation.research_controller import (
     CONTEXT_TOO_LONG,
@@ -67,7 +70,14 @@ from app.generation.research_final import (
 )
 from app.generation.research_tools import ResearchSession
 from app.jobs.store import JobCancelled, LeaseLost
-from app.llm.base import DecisionProvider, Provider, ProviderError, Usage, provider_failure_detail
+from app.llm.base import (
+    DecisionProvider,
+    Provider,
+    ProviderError,
+    Usage,
+    WebSearchProvider,
+    provider_failure_detail,
+)
 from app.operations.budget import OperationBudgetError, OperationLimits
 from app.places import places_in
 from app.retrieval.config import RetrievalConfig
@@ -231,9 +241,8 @@ def _routed(future, question) -> Route:
         return future.result()
     except Exception:
         logger.exception("question router failed")
-        from app.generation.question_router import SELF_HARM
-        return Route(frozenset({"institutional"}), "fallback",
-                     distress="crisis" if SELF_HARM.search(question) else "calm")
+        from app.generation.question_router import route_by_rules
+        return route_by_rules(question, source="fallback")
 
 
 def _record_route_call(conn, route: Route, trace_id, settings, latency_ms: int) -> None:
@@ -280,7 +289,7 @@ def _select_connection(conn, settings, body, workspace_key, profiles, runtime):
         raise HTTPException(503, "Research advising has no authorized tools-capable connection.") from exc
 
 
-def research_budget(settings, body, scope, route):
+def research_budget(settings, body, scope, route, history_context=None):
     """The research limits this turn gets, and its file turn if it is one.
 
     A file code builds from a named program: code reads the program before round
@@ -292,7 +301,8 @@ def research_budget(settings, body, scope, route):
                       [pin.title for pin in scope.programs.values()]))
     if file is not None:
         settings = file_budget(settings)
-    elif "choice" in route.categories or asks_for_advice(body.query):
+    elif ("choice" in route.categories or asks_for_advice(body.query)
+          or is_torn(body.query, route) or still_deciding(body.query, history_context, route)):
         settings = advice_budget(settings)
     return settings, file
 
@@ -321,10 +331,15 @@ def _enriched_artifact_references(conn, settings, workspace_key: str, body) -> l
     return enriched_refs
 
 
-def _apply_route(session, route, router_config, body, scope, file, replies) -> None:
+def _apply_route(session, route, router_config, body, scope, file, replies,
+                 history_context=None, web_search=None) -> None:
     """Give the session its route: the policy, the prefetched calls, the distress handling."""
     session.route = route
-    session.route_policy = combined(route, pins_place=bool(places_in(body.query)))
+    torn = file is None and (is_torn(body.query, route)
+                             or still_deciding(body.query, history_context, route))
+    session.route_policy = combined(route, pins_place=bool(places_in(body.query)), torn=torn)
+    if file is None and web_search is not None and web_allowed(route, torn=torn):
+        session.web = web_search
     session.prefetch = [("advisor_search", arguments) for arguments in
                         prefetch_searches(route, session.route_policy, router_config, body.query)]
     if file is not None:
@@ -374,6 +389,7 @@ def query_response(
     conversation_request_id: UUID | None = None,
     retry: bool = False,
     decider: DecisionProvider | None = None,
+    web_search: WebSearchProvider | None = None,
 ) -> AnswerResponse:
     from app.auth.capabilities import EXECUTION_SETTINGS, execution_settings
 
@@ -421,7 +437,7 @@ def query_response(
         route = _routed(route_future, body.query)
     _record_route_call(conn, route, trace_id, settings,
                        int((time.perf_counter() - route_started) * 1000))
-    settings, file = research_budget(settings, body, scope, route)
+    settings, file = research_budget(settings, body, scope, route, history_context)
     settings = replace(settings,
         llm_max_output_tokens=settings.research_max_output_tokens,
         **research_sampling(settings))
@@ -450,7 +466,8 @@ def query_response(
     )
     store.record_action(run.run_id, action_kind="route", details=route.details())
     replies = load_support_replies()
-    _apply_route(session, route, router_config, body, scope, file, replies)
+    _apply_route(session, route, router_config, body, scope, file, replies, history_context,
+                 web_search)
     outcome = Retrieved([], RetrievalTrace(trace_id, collection_id, body.query,
                         normalize_query(body.query), config.version, settings.embedding_model_id,
                         False, ()))
@@ -537,8 +554,11 @@ def query_response(
             places=[] if route.distress == "crisis" else
             places_in(body.query, *(block["text"] for block in rendered.blocks
                                     if block["kind"] in PIN_BLOCKS)))
+        web_pages = {record.source_id: record for record in store.evidence(run.run_id)
+                     if record.source_kind in WEB_KINDS}
         cited_source_ids = sorted({
-            UUID(str(item.source_id)) for item in rendered.answer.citations if item.source_id
+            UUID(str(item.source_id)) for item in rendered.answer.citations
+            if item.source_id and str(item.source_id) not in web_pages
         })
         if cited_source_ids:
             from app.advising.applicability import evaluate_sources_applicability
@@ -550,6 +570,13 @@ def query_response(
                 query=body.query,
             )
             _title_sources(response)
+        # A web page is shown by its title, with its address, and is no part of
+        # the applicability notice: that speaks only for Emory's sources.
+        for item in [*response.citations, *response.trace.contextBlock]:
+            page = web_pages.get(item.sourceId)
+            if page is not None:
+                item.sourceTitle, item.sourceUrl = page.title or page.source_name, page.source_url
+                item.sourceKind = page.source_kind
         on_progress({"stage": "validated"})
         return response
     except Exception as exc:

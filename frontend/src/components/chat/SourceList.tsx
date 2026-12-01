@@ -55,6 +55,11 @@ export function SourceList({ citations, context, openNumber, onToggle }: Props) 
               onClick={() => onToggle(openNumber === number ? null : number)}
             >
               {number > 0 && <span className="source-chip-num">{number}</span>}
+              {citation.sourceUrl && (
+                <span className="source-chip-web">
+                  {citation.sourceKind === 'word_of_mouth' ? 'Word of mouth' : 'Web'}
+                </span>
+              )}
               {sourceLabel(citation) && <span className="source-chip-name">{sourceLabel(citation)}</span>}
               {locatorLabel(citation.locatorLabel) && (
                 <span className="source-chip-loc">{locatorLabel(citation.locatorLabel)}</span>
@@ -77,6 +82,16 @@ export function SourceList({ citations, context, openNumber, onToggle }: Props) 
             </button>
           </figcaption>
           <blockquote>{passage.text}</blockquote>
+          {passage.sourceUrl && (
+            <p className="passage-web muted">
+              {passage.sourceKind === 'word_of_mouth'
+                ? 'Word of mouth: what someone says online. Not checked, and not an Emory source.'
+                : 'From the web, not an Emory source.'}{' '}
+              <a href={passage.sourceUrl} target="_blank" rel="noopener noreferrer">
+                Open the page
+              </a>
+            </p>
+          )}
         </figure>
       )}
     </div>

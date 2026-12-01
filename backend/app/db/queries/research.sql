@@ -347,6 +347,22 @@ WHERE p.collection_id = %(collection_id)s AND p.is_active
   AND coalesce(c.code, m.target_code) = ANY(%(codes)s)
 GROUP BY coalesce(c.code, m.target_code);
 
+-- name: research_related_programs
+-- Programs that name the same courses as one program, most shared first.
+WITH mine AS (
+    SELECT DISTINCT target_code FROM program_course_mentions WHERE program_id = %(program_id)s
+)
+SELECT m.program_id, count(DISTINCT m.target_code) AS shared,
+       (SELECT count(DISTINCT x.target_code) FROM program_course_mentions x
+         WHERE x.program_id = m.program_id) AS total,
+       array_agg(DISTINCT m.target_code ORDER BY m.target_code) AS codes
+FROM program_course_mentions m
+WHERE m.program_id = ANY(%(program_ids)s) AND m.program_id <> %(program_id)s
+  AND m.target_code IN (SELECT target_code FROM mine)
+GROUP BY m.program_id
+HAVING count(DISTINCT m.target_code) >= 3
+ORDER BY shared DESC, total ASC, m.program_id;
+
 -- name: research_program_lines_naming_courses
 -- The requirement line itself, so "which majors need X" can say how each one uses X.
 SELECT coalesce(c.code, m.target_code) AS code, p.title AS program, p.source_id,

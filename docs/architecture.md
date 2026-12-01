@@ -1687,7 +1687,15 @@ budgets fence publication.
 The question router (`generation/question_router.py`, see
 `docs/plans/question-router.md`) runs before research: a decision model scores
 fixed questions from `configs/question_router.toml`, fixed rules run beside it,
-and code turns the result into kinds and a distress tier. The kind sets the
+and code turns the result into kinds, signals and a distress tier. A signal
+(`torn`, `wants_pick`, `outside_view`, `pushback`) changes how a turn is handled
+and not which records it must use: a torn student gets options and a question, a
+student who asks for the pick gets it, a turn that needs knowledge from outside
+Emory may search the web, and a disputed reply is re-read instead of repeated
+(`PUSHBACK_NOTE`). With the decision model off (`DECISION_MODEL_ENABLED=false`,
+or no `DECISION_MODEL_ID`) or failing, `rule_reading` gives the same route from
+word lists alone, less accurately; `scripts.manual.router_eval --rules` measures
+the gap on the same cases. The kind sets the
 policy: how many `perspective` blocks of general advice an answer may have (none
 for Emory facts), which source kinds must be searched, and which found records
 must be cited. When every substantive kind on the route wants one source kind
@@ -1701,7 +1709,44 @@ checklist, tracker, comparison or overview, per `artifact_pipeline.code_built_te
 gets a smaller budget (`RESEARCH_FILE_*`) instead of the advice budget: code reads
 the named programs before round one, and the reply only introduces the file,
 described from a fixed account of what that template holds. A perspective block cites nothing and states no number, course
-code or Emory rule; it is rendered with a "General advice:" label. Distress
+code or Emory rule; it carries no citation chips and, since 2026-11-30, no label.
+A torn student (`question_router.is_torn`: the route's `torn` signal on a calm
+or steady turn, unless they ask for the pick) gets `TORN_NOTE` appended to the prompt: the reply maps
+how the paths fit together and ends with one or two questions instead of a
+verdict, and the route's search and citation obligations are dropped for that
+turn. `research_final.plain_text` removes label openers ("Short answer:") and
+em dashes, and `with_follow_ups` ends the reply with a follow-up the model
+filed under `unresolved_questions`. While the advisor's last reply asked a
+question in such a conversation (`still_deciding`), `DECIDING_NOTE` keeps it
+open: the reply uses the answer, offers the neighbouring programs
+(`related_programs`, the programs naming the most of the same courses), and
+asks a level deeper, until the student asks for the pick.
+
+Public web search (2026-11-30, off unless `WEB_SEARCH_ENABLED`) covers what
+Emory's records cannot say: what a field is, national admissions and hiring
+figures, how students in a position handle it. The question router decides
+where: `web_allowed` is true only on a calm or steady turn that is about a
+career, carries the `outside_view` signal or is a torn student's (with no
+decision model, any advice turn), never on a turn that is only a course,
+requirement or policy lookup, a file turn or a distress tier, and on other
+turns the tool is not in the registry at all. `advisor_web_search` takes a short query the model wrote
+(`web_query_problem` refuses the student's own message, an address or a long
+number), calls the `WebSearchProvider` seam (Ollama Cloud `/api/web_search`),
+keeps the passages of each page that share the most words with the query, and
+registers them with `ResearchStore.acquire_web` as evidence of one of two
+kinds, which are weighed differently. `web` is a published page and can stand
+behind a fact. `word_of_mouth` is people talking (`web_page_kind`: a forum or
+personal-post site by its address, or any page with a passage written in the
+first person); it is unverified, useful for ideas and nothing more, so only a
+`perspective` block may cite it, the block must say whose view it is, and it
+carries no figure. Both are snapshots only: they are outside the run's source
+manifest and are never written to `sources` or `chunks`.
+`web_support_problems` holds these rules and also rejects any block that
+cites either kind and names a course code or an Emory rule, or that retells
+one person's account. The response marks them with `sourceUrl` and
+`sourceKind`, the chat shows a Web or Word of mouth tag and a link, and the
+applicability notice covers Emory's sources only. A turn
+makes at most `WEB_SEARCH_MAX_CALLS` searches. Distress
 escalates over turns instead of referring on the first sign: `steady` and
 `check_in` get a normal answer with no counseling contacts (code strips any the
 model writes; `check_in` ends with a human "how are you doing?"), `support`

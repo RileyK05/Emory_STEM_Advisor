@@ -155,6 +155,9 @@ defaults below. The important ones:
 | `POSTGRES_HA_MODE` | `Disabled` | Set `ZoneRedundant` for production |
 | `DATA_SHARE_QUOTA_GB` | `100` | Azure Files share for `DATA_DIR` |
 | `LLM_PROVIDER` | `openai-compatible` | OpenAI or an OpenAI-compatible gateway |
+| `DECISION_MODEL_ID` | empty | The question router's decision model on a `/systemone` endpoint (for example `clef`). Empty: questions are routed by word lists |
+| `DECISION_BASE_URL` | empty | Where that endpoint is; empty uses `LLM_BASE_URL`. It is called with `LLM_API_KEY` |
+| `DECISION_MODEL_ENABLED` | `true` | `false` switches the decision model off without removing its settings |
 | `ADMIN_BOOTSTRAP_EMAILS` | empty | First-login admin promotion only |
 | `ADMIN_BOOTSTRAP_SUBJECTS` | empty | First-login admin promotion only |
 | `ADMIN_PANEL_ENABLED` | `true` | Admin bundle/API; role still required |

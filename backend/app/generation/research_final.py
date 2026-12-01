@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from app.advising.research_types import (
+    MAX_QUESTIONS_PER_TURN,
+    WEB_KINDS,
     DecisionBlock,
     EvidenceRecord,
     FinalDecision,
@@ -36,6 +38,7 @@ from app.generation.answer_checks.policy_facts import (
     grading_rule_problems,
     policy_number_problems,
     retired_course_problems,
+    web_support_problems,
 )
 from app.generation.answer_checks.safety import (
     answer_safety_problems,
@@ -43,7 +46,7 @@ from app.generation.answer_checks.safety import (
 from app.llm.base import Usage
 from app.retrieval.types import CitedChunk
 
-RESEARCH_PROMPT_VERSION = "research-64"
+RESEARCH_PROMPT_VERSION = "research-68"
 RESEARCH_RENDER_VERSION = "research-1"
 _MARKER = re.compile(r"\[\s*(?:e\d+|\d+(?:\s*[,;-]\s*\d+)*)\s*\]", re.IGNORECASE)
 
@@ -98,6 +101,49 @@ def order_blocks(decision: FinalDecision) -> FinalDecision:
 
 _CONTACT_RE = re.compile(r"727-7450|\b988\b|727-6111|\b911\b|\bCAPS\b|"
                          r"Counseling and Psychological Services")
+
+
+# Openers a model writes by habit. A person just says the thing.
+_LABEL_OPENER = re.compile(
+    r"^(?:(?:the |my |here(?:'|’)s the )?(?:short|quick|honest|simple|plain|real|flat|straight) [a-z]+|"
+    r"bottom line|my (?:read|take|lean)|in short|tl;?dr|practically|hearing you|"
+    r"here(?:'|’)s the (?:thing|deal|uncomfortable part|hard part)[^:.!?]{0,40}|"
+    r"(?:here(?:'|’)s )?what i(?:'|’)?m? hear(?:d|ing)?(?: is)?)"
+    r"(?:,[^:.!?]{0,30})?\s*:\s+", re.IGNORECASE)
+# An em dash between words; a range such as $60,000–$90,000 uses an en dash and stays.
+_EM_DASH = re.compile(r"\s*—\s*")
+
+
+def plain_text(decision: FinalDecision) -> FinalDecision:
+    """Write a block the way a person would: no label opener, no em dashes.
+
+    The prompt asks for both and a small model still writes "Short answer:" and
+    a dash every other sentence; these two are safe to fix without a round.
+    """
+    blocks, changed = [], False
+    for block in decision.blocks:
+        text = _EM_DASH.sub(", ", _LABEL_OPENER.sub("", block.text, count=1)).strip()
+        if text and text != block.text:
+            block = block.model_copy(update={"text": text[0].upper() + text[1:]})
+            changed = True
+        blocks.append(block)
+    return decision.model_copy(update={"blocks": tuple(blocks)}) if changed else decision
+
+
+def with_follow_ups(decision: FinalDecision) -> FinalDecision:
+    """Questions for the student belong in the reply, last, where they read and answer them.
+
+    The model often files a good follow-up under unresolved_questions, which the
+    chat showed above the answer as a warning and the next turn never saw. With
+    no question block of its own, the reply ends with up to two of them.
+    """
+    if decision.outcome == "declined" or any(b.kind == "question" for b in decision.blocks):
+        return decision
+    asked = [q.strip() for q in decision.unresolved_questions if q.strip().endswith("?")]
+    if not asked:
+        return decision
+    block = DecisionBlock(kind="question", text=" ".join(asked[:MAX_QUESTIONS_PER_TURN]))
+    return decision.model_copy(update={"blocks": (*decision.blocks, block)})
 
 
 def with_support_text(decision: FinalDecision, *, first: str | None = None,
@@ -166,7 +212,8 @@ def validate_final(decision: FinalDecision, state: ResearchState | None,
                                            artifact_expected=artifact_expected)
                    if decision.blocks else [])
                 + grading_rule_problems(decision, grading_rules)
-                + perspective_content_problems(decision)
+                + perspective_content_problems(
+                    decision, [e.evidence_id for e in evidence if e.source_kind in WEB_KINDS])
                 + validate_evidence_references(decision, supplied & records.keys())
                 + validate_candidate_references(decision, set(candidates)))
     if not decision.blocks:
@@ -189,6 +236,7 @@ def validate_final(decision: FinalDecision, state: ResearchState | None,
     problems += identity_problems(decision, established)
     problems += cited_support_problems(decision, records, absent_codes)
     problems.extend(policy_number_problems(decision, records))
+    problems += web_support_problems(decision, records)
     problems += entry_claim_problems(decision, records)
     course_recommendations = advised_courses(decision, records)
     problems += recommendation_problems(decision, candidates, refs, course_recommendations)
@@ -226,8 +274,7 @@ def render_final(decision: FinalDecision, evidence: list[EvidenceRecord], *,
                                       UUID(record.chunk_id), UUID(record.source_id)))
         refs = list(dict.fromkeys(numbers[e] for e in block.evidence_ids))
         text = block.text + (" " + " ".join(f"[{n}]" for n in refs) if refs else "")
-        # General advice is labeled where the student reads it: it cites nothing.
-        paragraphs.append(f"General advice: {text}" if block.kind == "perspective" else text)
+        paragraphs.append(text)
         blocks.append({"kind": block.kind, "text": block.text,
                        "evidenceIds": list(block.evidence_ids), "citationNumbers": refs,
                        "candidateIds": list(block.candidate_ids)})

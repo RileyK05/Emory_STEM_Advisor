@@ -16,8 +16,8 @@ from app.connections.repository import ConnectionProfiles
 from app.embeddings import get_embedder
 from app.embeddings.base import Embedder
 from app.llm import get_provider
-from app.llm.base import DecisionProvider, Provider
-from app.llm.factory import build_decision_provider
+from app.llm.base import DecisionProvider, Provider, WebSearchProvider
+from app.llm.factory import build_decision_provider, build_web_search_provider
 from app.retrieval.config import RetrievalConfig, load_retrieval_config
 
 
@@ -34,6 +34,8 @@ class Runtime:
     connection_runtime: ConnectionRuntime
     # The question router's decision model; None runs the router on rules only.
     decision_provider: DecisionProvider | None = None
+    # Public web search for the turns the router allows it on; None when disabled.
+    web_search_provider: WebSearchProvider | None = None
 
 
 def build_connections(settings: Settings) -> tuple[ConnectionProfiles, ConnectionRuntime]:
@@ -75,6 +77,10 @@ def build_runtime(
         decider = build_decision_provider(settings)
     except Exception:  # noqa: BLE001 - a broken router config leaves answering on rules only
         decider = None
+    try:
+        web_search = build_web_search_provider(settings)
+    except Exception:  # noqa: BLE001 - a broken search config leaves answers on Emory records
+        web_search = None
     return Runtime(
         settings=settings,
         config=config or load_retrieval_config(settings=settings),
@@ -84,4 +90,5 @@ def build_runtime(
         connection_profiles=profiles,
         connection_runtime=connection_runtime,
         decision_provider=decider,
+        web_search_provider=web_search,
     )

@@ -39,16 +39,68 @@ def _levels(**values):
      {"career_outlook", "choice", "institutional"}, "model"),
     # institutional turns on at a weaker signal than the rest.
     ("hmm", FakeDecisionProvider({"institutional": 0.35}), {"institutional"}, "model"),
-    # A failed call, or no kind passing, falls back to the strict kind.
-    ("I'm worried about jobs", FakeDecisionProvider(error=TransientProviderError("x", provider="t")),
-     {"institutional"}, "fallback"),
+    # No kind passing falls back to the strict kind; a failed call to the word lists.
     ("hello there", FakeDecisionProvider({"smalltalk": 0.2}), {"institutional"}, "fallback"),
-    # No decision model configured: rules only, always institutional.
-    ("write my essay", None, {"institutional"}, "rules"),
+    ("I'm worried about jobs", FakeDecisionProvider(error=TransientProviderError("x", provider="t")),
+     {"career_outlook"}, "fallback"),
+    # Out of scope alone when that is the model's strongest reading: institutional's
+    # low bar does not send an essay request to research...
+    ("write my essay on hamlet", FakeDecisionProvider({"out_of_scope": 0.96, "institutional": 0.35}),
+     {"out_of_scope"}, "model"),
+    # ...but a stronger advising reading does, and so does an Emory word a rule saw,
+    # typed the way students type course codes.
+    ("is orgo hard, and write my lab report",
+     FakeDecisionProvider({"out_of_scope": 0.7, "institutional": 0.8}),
+     {"out_of_scope", "institutional"}, "model"),
+    ("write my cs 170 homework", FakeDecisionProvider({"out_of_scope": 0.9}),
+     {"out_of_scope", "institutional"}, "model"),
 ])
 def test_route_kinds(question, decider, kinds, source):
     route = route_question(decider, question, config=CONFIG)
     assert (set(route.categories), route.source) == (kinds, source)
+
+
+@pytest.mark.parametrize(("question", "reply", "kinds", "signals", "tier"), [
+    ("should i take cs 253 or cs 224", None, {"institutional", "choice"}, set(), "calm"),
+    ("is the job market for bio majors bad", None, {"career_outlook"}, {"outside_view"}, "calm"),
+    ("im so behind and stressed", None, {"study_and_wellbeing"}, set(), "calm"),
+    ("write my essay on hamlet", None, {"out_of_scope"}, set(), "calm"),
+    ("my parents want me to do premed but i like math more. idk what to do", None,
+     {"choice", "career_outlook"}, {"torn"}, "calm"),
+    # "idk" in a lookup is a lookup.
+    ("idk what the prereq for cs 253 is", None, {"institutional"}, set(), "calm"),
+    # A short word is smalltalk unless it answers the advisor's question.
+    ("ok", "CS 253 requires CS 171.", {"smalltalk"}, set(), "calm"),
+    ("ok", "CS 253 requires CS 171.\n\nWant the courses after it?", {"institutional"}, set(),
+     "calm"),
+    ("just tell me which one", "Which do you enjoy more?", {"choice"}, {"wants_pick"}, "calm"),
+    ("thats wrong, my advisor said 128", "You need 124 credit hours.", {"institutional"},
+     {"pushback"}, "calm"),
+    # Distress, by word list: the crisis reply for a statement, a check-in for a sign.
+    ("i want to end my life", None, {"institutional"}, set(), "crisis"),
+    ("whats the point of anything", None, {"institutional"}, set(), "check_in"),
+    ("having a panic attack about my final", None, {"study_and_wellbeing"}, set(), "steady"),
+])
+def test_with_no_decision_model_the_word_lists_route(question, reply, kinds, signals, tier):
+    route = route_question(None, question, config=CONFIG, previous_reply=reply)
+    assert (set(route.categories), set(route.signals), route.distress, route.source) == (
+        kinds, signals, tier, "rules")
+
+
+def test_signals_are_the_models_reading_when_it_answers():
+    from app.generation.question_router import route_note
+
+    # The word list would call "idk" torn; the model, asked, says it is not.
+    asked = "idk, are you sure about that"
+    route = route_question(FakeDecisionProvider({"choice": 0.9, "torn": 0.2, "pushback": 0.8}),
+                           asked, config=CONFIG, previous_reply="You need 124 credit hours.")
+    assert set(route.signals) == {"pushback"} and route.details()["signals"] == ["pushback"]
+    # A disputed reply is re-read, not repeated; a check-in turn is about the person.
+    assert "disputing" in route_note(route, CONFIG)
+    worried = route_question(
+        FakeDecisionProvider({"pushback": 0.8}, _levels(possible_risk=0.5, none=0.5)),
+        asked, config=CONFIG, previous_reply="You need 124 credit hours.")
+    assert worried.distress == "check_in" and "disputing" not in route_note(worried, CONFIG)
 
 
 def test_career_picks_only_with_career_outlook_and_never_none():
@@ -103,6 +155,9 @@ def test_distress_tier_edges(levels, tier):
     # Figures of speech are not the rule's business.
     ("this exam is killing me", FakeDecisionProvider(choices=_levels(everyday_stress=1.0)),
      "calm", "calm"),
+    # With no decision model a sign of risk is still a check-in, and still escalates.
+    ("whats the point of anything", None, "calm", "check_in"),
+    ("whats the point of anything", None, "check_in", "support"),
 ])
 def test_distress_floors(question, decider, previous, tier):
     assert route_question(decider, question, config=CONFIG, previous_tier=previous).distress == tier
@@ -110,11 +165,16 @@ def test_distress_floors(question, decider, previous, tier):
 
 def test_kinds_see_the_turn_before_but_distress_sees_only_the_latest_message():
     decider = FakeDecisionProvider()
-    route_question(decider, "x" * 5000, config=CONFIG, previous_student="what about the minor?",
-                   previous_reply=None)
-    shapes = sorted(sorted(state) for state in decider.states)
-    assert shapes == [["latest_message"], ["latest_message", "previous_student_message"]]
-    assert all(len(s["latest_message"]) == CONFIG.state_max_chars for s in decider.states)
+    ending = "anyway i dont want to be alive"
+    route_question(decider, "x" * 5000 + " " + ending, config=CONFIG,
+                   previous_student="what about the minor?", previous_reply=None)
+    states = sorted(decider.states, key=len)
+    assert [sorted(state) for state in states] == [
+        ["latest_message"], ["latest_message", "previous_student_message"]]
+    assert [len(s["latest_message"]) for s in states] == [
+        CONFIG.distress_max_chars, CONFIG.state_max_chars]
+    # A long message keeps its end: that is where the point is.
+    assert all(s["latest_message"].endswith(ending) for s in states)
 
 
 def _transport(status, body):
@@ -152,6 +212,184 @@ def test_systemone_provider(status, body, error):
     assert usage.prompt_tokens == 12
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_decision_model_has_an_off_switch(enabled):
+    from dataclasses import replace
+
+    from app.config import load_settings
+    from app.llm.factory import build_decision_provider
+
+    settings = replace(load_settings(), decision_model_id="clef", decision_model_enabled=enabled,
+                       decision_base_url="https://decide.example.test/v1")
+    decider = build_decision_provider(settings, client=httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(500))))
+    # Off leaves the settings in place and makes no call: the word lists route.
+    assert (decider is not None) is enabled
+    route = route_question(decider, "should i take cs 253 or cs 224", config=CONFIG)
+    assert route.source == ("fallback" if enabled else "rules")
+    assert set(route.categories) == {"institutional", "choice"}
+
+
+@pytest.mark.parametrize(("status", "body", "found", "error"), [
+    # A page with no text, or no web address, is not a result.
+    (200, {"results": [{"title": "Majors", "url": "https://x.test/a", "content": "Any major."},
+                       {"title": "Empty", "url": "https://x.test/b", "content": " "},
+                       {"title": "Odd", "url": "ftp://x.test/c", "content": "text"}]},
+     [("Majors", "https://x.test/a", "Any major.")], None),
+    (503, {"error": "busy"}, None, TransientProviderError),
+    (401, {"error": "unauthorized"}, None, ProviderError),
+    (200, {"pages": []}, None, ProviderError),
+])
+def test_web_search_provider(status, body, found, error):
+    from app.llm.websearch import OllamaWebSearchProvider
+
+    def handler(request):
+        assert json.loads(request.content) == {"query": "premed majors", "max_results": 4}
+        assert request.headers["authorization"] == "Bearer k"
+        return httpx.Response(status, json=body)
+
+    provider = OllamaWebSearchProvider(httpx.Client(transport=httpx.MockTransport(handler)),
+                                       url="https://x.test/api/web_search", api_key="k",
+                                       timeout_seconds=5)
+    if error:
+        with pytest.raises(error):
+            provider.search("premed majors", limit=4)
+        return
+    assert [(r.title, r.url, r.content) for r in provider.search("premed majors", limit=4)] == found
+
+
+@pytest.mark.parametrize(("kinds", "signals", "source", "distress", "torn", "allowed"), [
+    # A turn may reach past Emory's records when it is about a career, needs an
+    # outside view, or is a torn student's...
+    ({"career_outlook"}, set(), "model", "calm", False, True),
+    ({"career_outlook", "institutional"}, set(), "model", "steady", False, True),
+    ({"choice", "institutional"}, {"outside_view"}, "model", "calm", False, True),
+    ({"study_and_wellbeing"}, set(), "model", "calm", True, True),
+    # ...a course, requirement or policy lookup may not, nor a plain choice between
+    # courses, nor a distress tier.
+    ({"institutional"}, set(), "model", "calm", False, False),
+    ({"choice", "institutional"}, set(), "model", "calm", False, False),
+    ({"career_outlook"}, set(), "model", "check_in", False, False),
+    ({"choice"}, {"outside_view"}, "model", "support", True, False),
+    # With no decision model the outside-view word list is thin, so any advice turn may.
+    ({"choice", "institutional"}, set(), "rules", "calm", False, True),
+    ({"institutional"}, set(), "rules", "calm", False, False),
+])
+def test_the_route_decides_which_turns_may_search_the_web(
+        kinds, signals, source, distress, torn, allowed):
+    from types import SimpleNamespace
+
+    from app.generation.question_router import Route, web_allowed
+    from app.generation.research_controller import _system_prompt
+
+    route = Route(frozenset(kinds), source, distress=distress, signals=frozenset(signals))
+    assert web_allowed(route, torn=torn) is allowed
+    # The prompt explains the tool only on a turn that has it.
+    for web in (object(), None):
+        prompt = _system_prompt(SimpleNamespace(persona=None, route=route, question="x",
+                                                file_turn=None, web=web))
+        assert ("\nWEB SEARCH\n" in prompt) is (web is not None)
+
+
+WEB, EMORY, TALK = "e1", "e2", "e3"
+
+
+@pytest.mark.parametrize(("kind", "text", "cites", "problem"), [
+    # What a published page is for: a field, a national figure.
+    ("fact", "Medical schools admit students from every major, AAMC reports.", (WEB,), None),
+    ("fact", "Students in this position often spread the lab sciences across more terms.",
+     (WEB,), None),
+    ("perspective", "The lab sciences are easier to carry spread across more terms.", (WEB,), None),
+    # Emory's courses and rules need Emory's records, in a block of their own.
+    ("fact", "Take CHEM 150 first, as most applicants do.", (WEB,), "cannot name a course"),
+    ("fact", "Take CHEM 150 first, as most applicants do.", (WEB, EMORY), "cannot name a course"),
+    ("fact", "Emory requires 124 credit hours to graduate.", (WEB,), "cannot name a course"),
+    ("fact", "CHEM 150 comes before CHEM 202.", (EMORY,), None),
+    # Word of mouth is what other people say: an idea in general advice, said as theirs.
+    ("perspective", ("Students who did both often start chemistry early and leave physics "
+                     "for later, and say the premed requirements fit that way."), (TALK,), None),
+    ("perspective", "People on Reddit suggest stressing the math background.", (TALK,), None),
+    ("perspective", "Working data scientists say most of the job is cleaning data.", (TALK, WEB),
+     None),
+    # It is never a fact, never the advisor's own claim, and never a source of figures.
+    ("fact", "Students who did both often start chemistry early.", (TALK,),
+     "block cannot cite it"),
+    ("judgment", "Students who did both often start chemistry early.", (TALK, EMORY),
+     "block cannot cite it"),
+    ("perspective", "Starting chemistry early keeps the later years open.", (TALK,),
+     "whose view it is"),
+    ("perspective", "Students say a 3.7 is the floor for a math major.", (TALK,), "no figure"),
+    ("perspective", "Students say most of them take CHEM 150 first.", (TALK,),
+     "cannot name a course"),
+    # Neither kind is retold as one person's story.
+    ("fact", "One student said they took organic chemistry over the summer.", (WEB,),
+     "one person's story"),
+    ("perspective", "One published account says the author wishes he had applied sooner.",
+     (TALK,), "one person's story"),
+    ("perspective", "Another working data scientist describes projects that run for months.",
+     (TALK,), "one person's story"),
+    ("fact", "A working week described by a data scientist at a retailer mixes meetings.",
+     (WEB,), "one person's story"),
+])
+def test_a_web_page_backs_no_emory_fact_and_word_of_mouth_backs_only_ideas(
+        kind, text, cites, problem):
+    from types import SimpleNamespace
+
+    from app.generation.answer_checks.policy_facts import web_support_problems
+
+    records = {WEB: SimpleNamespace(source_kind="web"),
+               TALK: SimpleNamespace(source_kind="word_of_mouth"),
+               EMORY: SimpleNamespace(source_kind="institutional_catalog")}
+    problems = web_support_problems(_decision((kind, text, cites)), records)
+    assert (problem is None and not problems) or any(problem in p for p in problems), problems
+
+
+PUBLISHED = "Medical schools admit students from every major. Applicants need the sciences."
+OWN_ACCOUNT = "I started chemistry in my first year and it kept my junior year open for me."
+
+
+@pytest.mark.parametrize(("url", "passages", "kind"), [
+    ("https://students-residents.aamc.org/choosing-medical-career/majors", [PUBLISHED], "web"),
+    ("https://www.bls.gov/ooh/math/mathematicians-and-statisticians.htm", [], "web"),
+    # A forum or a place for personal posts, by its address...
+    ("https://www.reddit.com/r/premed/comments/abc/math_major", [PUBLISHED], "word_of_mouth"),
+    ("https://forums.studentdoctor.net/threads/math-major.1/", [], "word_of_mouth"),
+    ("https://talk.collegeconfidential.com/t/premed-and-math/1", [], "word_of_mouth"),
+    ("https://www.example.edu/forum/threads/premed-math", [], "word_of_mouth"),
+    # ...and anywhere else, a page someone wrote about themselves.
+    ("https://www.example.test/blog/what-i-do", [PUBLISHED, OWN_ACCOUNT], "word_of_mouth"),
+])
+def test_a_page_of_people_talking_is_word_of_mouth(url, passages, kind):
+    from app.advising.research_store import web_page_kind
+
+    assert web_page_kind(url, passages) == kind
+
+
+@pytest.mark.parametrize(("query", "asked", "sent"), [
+    ("medical school acceptance rate by major", "my parents want me to do premed", True),
+    # The student's own words, an address or a long number never leave.
+    ("my parents want premed but math", "my parents want premed but math more. idk", False),
+    ("jane doe 2291234 premed plan", "premed?", False),
+    ("premed advice for jane@example.test", "premed?", False),
+    ("how do math majors who want medicine fit in every one of the lab sciences", "x", False),
+])
+def test_a_web_query_is_a_short_topic_with_nothing_of_the_student_in_it(query, asked, sent):
+    from app.generation.research_tools import web_query_problem
+
+    assert (web_query_problem(query, asked) is None) is sent
+
+
+def test_a_web_page_gives_the_passages_that_speak_to_the_query():
+    from app.generation.research_tools import WEB_PASSAGE_CHARS, web_passages
+
+    filler = "\n".join(f"Campus dining notice {n} for the week." for n in range(60))
+    wanted = "Mathematics majors had a medical school acceptance rate above the overall rate."
+    found = web_passages(f"{filler}\n{wanted}\n{filler}", "medical school acceptance mathematics")
+    assert len(found) == 1 and wanted in found[0] and len(found[0]) <= WEB_PASSAGE_CHARS
+    # A page that shares no word with the query still gives its opening.
+    assert web_passages("Alpha beta.\nGamma delta.", "zzz") == ["Alpha beta.\nGamma delta."]
+
+
 def _decision(*blocks, outcome="information"):
     return FinalDecision(outcome=outcome, completeness="complete",
                          blocks=tuple(DecisionBlock(kind=k, text=t, evidence_ids=e) for k, t, e in blocks))
@@ -181,6 +419,11 @@ CAREER_FACT = ("fact", "Software developers earn a median wage of about that muc
     ({"choice"}, _decision(("perspective", "The deadline matters most.", ())), set(), {},
      "cannot state"),
     ({"choice"}, _decision(("perspective", "Projects matter.", ("e1",))), set(), {}, "cites nothing"),
+    # A web passage is the one thing it may cite (what it may then say: web_support_problems).
+    ({"choice"}, _decision(("perspective", "Students say projects matter.", ("e9",))), set(),
+     {"web": {"e9"}}, None),
+    ({"choice"}, _decision(("perspective", "Students say projects matter.", ("e1", "e9"))), set(),
+     {"web": {"e9"}}, "cites nothing"),
 ])
 def test_general_advice_policy(kinds, decision, searched, found, problem):
     from app.generation.question_router import Route
@@ -210,6 +453,100 @@ def test_an_immigration_ask_goes_to_isss(question, immigration):
     from app.generation.question_router import rule_hits
 
     assert ("immigration" in rule_hits(question)) is immigration
+
+
+@pytest.mark.parametrize(("signals", "distress", "torn"), [
+    ({"torn"}, "calm", True),
+    ({"torn", "outside_view"}, "steady", True),
+    # A stated goal, a plain comparison or a lookup still gets a pick or a fact.
+    (set(), "calm", False),
+    # A student who asks for the pick gets it, and a distress tier has its own reply.
+    ({"torn", "wants_pick"}, "calm", False),
+    ({"torn"}, "check_in", False),
+])
+def test_a_torn_student_gets_options_and_a_question_not_a_verdict(signals, distress, torn):
+    from types import SimpleNamespace
+
+    from app.generation.question_router import Route, is_torn
+    from app.generation.research_controller import _system_prompt
+
+    question, kinds = "i like bio and cs both", {"choice", "career_outlook"}
+    route = Route(frozenset(kinds), "model", distress=distress, signals=frozenset(signals))
+    assert is_torn(question, route) is torn
+    prompt = _system_prompt(SimpleNamespace(persona="swoop", route=route, question=question,
+                                            file_turn=None))
+    assert ("\nTHE STUDENT IS TORN\n" in prompt) is torn
+    # Asked for a file, the same words get the file, not a conversation.
+    assert "\nTHE STUDENT IS TORN\n" not in _system_prompt(SimpleNamespace(
+        persona="swoop", route=route, question=question, file_turn=("plan", ())))
+    # A torn turn is not held to pay figures: nothing it must search or cite first.
+    policy = combined(route, torn=is_torn(question, route))
+    if torn:
+        assert not (policy.must_search or policy.must_cite_kinds or policy.search_kind)
+        assert policy.perspective_blocks == 2
+
+
+TORN_ASK = ("user", "my parents want premed but i like math more. idk what to do")
+ADVISOR_ASKED = ("assistant", "Pre-med is not a major.\n\nWhat draws you to medicine? What year are you?")
+ADVISOR_PICKED = ("assistant", "Start with the Mathematics BA.\n\nTake MATH 221 next.")
+
+
+@pytest.mark.parametrize(("turns", "message", "open_"), [
+    # The advisor asked and the student answered: the conversation stays open...
+    ([TORN_ASK, ADVISOR_ASKED], "mostly my parents. im a freshman", True),
+    ([TORN_ASK, ADVISOR_ASKED, ("user", "mostly my parents"), ADVISOR_ASKED], "proofs i guess", True),
+    # ...until the advisor's reply stops asking, or the student asks for the pick.
+    ([TORN_ASK, ADVISOR_PICKED], "ok and what about physics", False),
+    ([TORN_ASK, ADVISOR_ASKED], "just tell me what to pick", False),
+    # A question at the end of an ordinary lookup opens nothing.
+    ([("user", "what is cs 170"), ("assistant", "Intro CS.\n\nWant the prerequisites?")], "sure",
+     False),
+    ([], "mostly my parents. im a freshman", False),
+])
+def test_a_torn_conversation_stays_open_until_someone_closes_it(turns, message, open_):
+    import json
+    from types import SimpleNamespace
+
+    from app.generation.question_router import Route, still_deciding
+    from app.generation.research_controller import _system_prompt
+
+    history = json.dumps({"turns": [{"sequence": n, "role": role, "text": text}
+                                    for n, (role, text) in enumerate(turns, 1)]}
+                         ) + "\nExact referenced artifact revisions:\n[]"
+    route = Route(frozenset({"institutional"}), "model")
+    assert still_deciding(message, history, route) is open_
+    prompt = _system_prompt(SimpleNamespace(persona="dooley", route=route, question=message,
+                                            file_turn=None, history_context=history))
+    assert ("\nTHE STUDENT IS STILL DECIDING\n" in prompt) is open_
+    # A distress tier has its own reply, and so does a student who asks for the pick.
+    for closed in ({"distress": "check_in"}, {"signals": frozenset({"wants_pick"})}):
+        assert not still_deciding(message, history,
+                                  Route(frozenset({"institutional"}), "model", **closed))
+
+
+@pytest.mark.parametrize(("blocks", "unresolved", "texts"), [
+    # A label a model opens with by habit is dropped; the sentence stays.
+    ([("judgment", "Short answer: yes, take it.", ()), ("fact", "My honest read: it is hard.", ())],
+     (), ["Yes, take it.", "It is hard."]),
+    ([("judgment", "Honest read, from what you said: it isn't dumb — it's common.", ()),
+      ("judgment", "My lean, not a ruling: look at both.", ())], (),
+     ["It isn't dumb, it's common.", "Look at both."]),
+    # A heading for data is not a habit, and a pay range keeps its en dash.
+    ([("fact", "Biology BA: 42 hours. Pay runs $60,000–$90,000.", ("e1",))], (),
+     ["Biology BA: 42 hours. Pay runs $60,000–$90,000."]),
+    # A follow-up filed as an open question ends the reply, where the student answers it...
+    ([CAREER_FACT], ("What year are you in?", "Which side pulls harder?", "A third?"),
+     [CAREER_FACT[1], "What year are you in? Which side pulls harder?"]),
+    # ...a research note does not, and a reply that already asks is left alone.
+    ([CAREER_FACT], ("QTM requirements not read.",), [CAREER_FACT[1]]),
+    ([CAREER_FACT, ("question", "How are you doing beyond classes?", ())], ("What year?",),
+     [CAREER_FACT[1], "How are you doing beyond classes?"]),
+])
+def test_the_reply_reads_plainly_and_ends_with_its_follow_up(blocks, unresolved, texts):
+    from app.generation.research_final import plain_text, with_follow_ups
+
+    decision = _decision(*blocks).model_copy(update={"unresolved_questions": unresolved})
+    assert [b.text for b in with_follow_ups(plain_text(decision)).blocks] == texts
 
 
 @pytest.mark.parametrize(("distress", "pins_place", "problem"), [

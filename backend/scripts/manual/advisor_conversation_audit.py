@@ -154,7 +154,8 @@ def main():
                             connection_profiles=app.state.connection_profiles,
                             connection_runtime=app.state.connection_runtime,
                             connect=lambda: connect(settings.database_url),
-                            decider=app.state.decision_provider)
+                            decider=app.state.decision_provider,
+                            web_search=app.state.web_search_provider)
                         run_once(JobStore(lambda: connect(settings.database_url)),
                                  "audit-worker", executor)
                         saved = client.get(path).json()["turns"][-1]

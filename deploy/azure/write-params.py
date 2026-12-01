@@ -59,6 +59,9 @@ SETTINGS: dict[str, tuple[str, Callable[[str], object]]] = {
     "LLM_PROVIDER": ("llmProvider", str),
     "LLM_MODEL_ID": ("llmModelId", str),
     "LLM_BASE_URL": ("llmBaseUrl", str),
+    "DECISION_MODEL_ENABLED": ("decisionModelEnabled", _bool),
+    "DECISION_MODEL_ID": ("decisionModelId", str),
+    "DECISION_BASE_URL": ("decisionBaseUrl", str),
     "EMBEDDING_MODEL_ID": ("embeddingModelId", str),
     # Sign-in and administration
     "AUTH_MODE": ("authMode", str),

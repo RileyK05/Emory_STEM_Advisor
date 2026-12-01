@@ -1,6 +1,7 @@
 """General-advice (perspective) blocks: what they may say, and how many a route allows."""
 
 import re
+from collections.abc import Collection
 
 from app.advising.research_types import (
     FinalDecision,
@@ -12,14 +13,25 @@ _PERSPECTIVE_RULE_RE = re.compile(
     r"prerequisite|gpa|catalog says|policy says)\b", re.IGNORECASE)
 
 
-def perspective_content_problems(decision: FinalDecision) -> list[str]:
-    """General advice may only be perspective: no numbers, courses, rules or citations."""
+def perspective_content_problems(decision: FinalDecision,
+                                 web: Collection[str] = ()) -> list[str]:
+    """General advice may only be perspective: no numbers, courses or rules, and no
+    citation but what a web search read.
+
+    `web` holds the evidence IDs of web passages. A block citing only those is
+    passing on what a page or other people say, and
+    policy_facts.web_support_problems holds it to its own rules (a "requirement"
+    there is the page's word, not Emory's).
+    """
     problems = []
     for block in decision.blocks:
         if block.kind != "perspective":
             continue
-        if block.evidence_ids or block.candidate_ids:
-            problems.append("general advice cites nothing; cite records in a fact block")
+        if block.candidate_ids or not set(block.evidence_ids) <= set(web):
+            problems.append("general advice cites nothing but web passages; cite records in a "
+                            "fact block")
+        elif block.evidence_ids:
+            continue
         elif (canonical_codes_in(block.text) or re.search(r"[0-9%$]", block.text)
               or _PERSPECTIVE_RULE_RE.search(block.text)):
             problems.append("general advice cannot state numbers, courses or Emory rules; put that "
@@ -40,7 +52,7 @@ def perspective_problems(decision: FinalDecision, *, allowed: int, must_search: 
         problems.append("this question needs records, not general advice; move it into a fact "
                         "with evidence_ids or remove it" if not allowed else
                         f"at most {allowed} perspective blocks of general advice for this question")
-    problems += perspective_content_problems(decision)
+    problems += perspective_content_problems(decision, found.get("web", ()))
     if decision.outcome != "declined":
         for kind in sorted(must_search - searched):
             problems.append(f"search {kind} sources before answering (advisor_search with "

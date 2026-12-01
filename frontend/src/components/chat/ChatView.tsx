@@ -88,7 +88,8 @@ export function ChatView({ chat, attachments, onRemoveAttachment }: Props) {
           )}
           <Composer chat={chat} attachments={attachments} onRemoveAttachment={onRemoveAttachment} persona={persona} />
           <p className="composer-hint">
-            Answers use only Emory sources and can be incomplete. Confirm important decisions with your advisor.
+            Answers come from Emory sources and can be incomplete. Advice may also cite web pages and what people say
+            online, each marked. Confirm important decisions with your advisor.
           </p>
         </div>
       </div>

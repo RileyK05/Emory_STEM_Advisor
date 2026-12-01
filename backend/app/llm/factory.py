@@ -6,7 +6,7 @@ import math
 from typing import Any
 
 from app.config import Settings, with_hf_model
-from app.llm.base import DecisionProvider, Provider
+from app.llm.base import DecisionProvider, Provider, WebSearchProvider
 
 DEFAULT_PROVIDER_TIMEOUT_SECONDS = 60.0
 DEFAULT_LLM_MAX_CONCURRENCY = 8
@@ -95,14 +95,15 @@ def get_provider(settings: Settings, *, provider: str | None = None,
 
 
 def build_decision_provider(settings: Settings, *, client: Any = None) -> DecisionProvider | None:
-    """The question router's decision model, or None when DECISION_MODEL_ID is unset.
+    """The question router's decision model, or None when it is switched off
+    (DECISION_MODEL_ENABLED=false) or DECISION_MODEL_ID is unset.
 
-    The endpoint and key default to the chat provider's (one Ollama Cloud account
-    serves both).
+    None routes by the word lists alone. The endpoint and key default to the chat
+    provider's (one Ollama Cloud account serves both).
     """
     model_id = settings.decision_model_id
     base_url = settings.decision_base_url or settings.llm_base_url
-    if not model_id or not base_url:
+    if not settings.decision_model_enabled or not model_id or not base_url:
         return None
     _validate_timeout(settings.decision_timeout_seconds)
     import httpx
@@ -112,6 +113,23 @@ def build_decision_provider(settings: Settings, *, client: Any = None) -> Decisi
         client or httpx.Client(), model_id, base_url=base_url,
         api_key=settings.decision_api_key or settings.llm_api_key,
         timeout_seconds=settings.decision_timeout_seconds)
+
+
+def build_web_search_provider(settings: Settings, *, client: Any = None) -> WebSearchProvider | None:
+    """Public web search, or None unless WEB_SEARCH_ENABLED is set.
+
+    The key defaults to the chat provider's (one Ollama Cloud account serves both).
+    """
+    if not settings.web_search_enabled:
+        return None
+    _validate_timeout(settings.web_search_timeout_seconds)
+    import httpx
+
+    from app.llm.websearch import OllamaWebSearchProvider
+    return OllamaWebSearchProvider(
+        client or httpx.Client(), url=settings.web_search_url,
+        api_key=settings.web_search_api_key or settings.llm_api_key,
+        timeout_seconds=settings.web_search_timeout_seconds)
 
 
 def _validate_timeout(timeout_seconds: float) -> None:
