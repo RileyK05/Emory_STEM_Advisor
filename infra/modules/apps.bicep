@@ -27,6 +27,9 @@ param publicBaseUrl string = ''
 param llmProvider string
 param llmModelId string
 param llmBaseUrl string = ''
+param decisionModelEnabled bool = true
+param decisionModelId string = ''
+param decisionBaseUrl string = ''
 param embeddingModelId string
 
 param authMode string
@@ -118,6 +121,11 @@ var appSettings = {
   LLM_PROVIDER: llmProvider
   LLM_MODEL_ID: llmModelId
   LLM_BASE_URL: llmBaseUrl
+  // The question router. DECISION_MODEL_ENABLED=false is the off switch: word
+  // lists route every question and no decision-model call is made.
+  DECISION_MODEL_ENABLED: string(decisionModelEnabled)
+  DECISION_MODEL_ID: decisionModelId
+  DECISION_BASE_URL: decisionBaseUrl
   EMBEDDING_PROVIDER: 'granite'
   EMBEDDING_MODEL_ID: embeddingModelId
   EMBEDDING_DEVICE: 'cpu'

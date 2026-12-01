@@ -95,14 +95,15 @@ def get_provider(settings: Settings, *, provider: str | None = None,
 
 
 def build_decision_provider(settings: Settings, *, client: Any = None) -> DecisionProvider | None:
-    """The question router's decision model, or None when DECISION_MODEL_ID is unset.
+    """The question router's decision model, or None when it is switched off
+    (DECISION_MODEL_ENABLED=false) or DECISION_MODEL_ID is unset.
 
-    The endpoint and key default to the chat provider's (one Ollama Cloud account
-    serves both).
+    None routes by the word lists alone. The endpoint and key default to the chat
+    provider's (one Ollama Cloud account serves both).
     """
     model_id = settings.decision_model_id
     base_url = settings.decision_base_url or settings.llm_base_url
-    if not model_id or not base_url:
+    if not settings.decision_model_enabled or not model_id or not base_url:
         return None
     _validate_timeout(settings.decision_timeout_seconds)
     import httpx

@@ -241,9 +241,8 @@ def _routed(future, question) -> Route:
         return future.result()
     except Exception:
         logger.exception("question router failed")
-        from app.generation.question_router import SELF_HARM
-        return Route(frozenset({"institutional"}), "fallback",
-                     distress="crisis" if SELF_HARM.search(question) else "calm")
+        from app.generation.question_router import route_by_rules
+        return route_by_rules(question, source="fallback")
 
 
 def _record_route_call(conn, route: Route, trace_id, settings, latency_ms: int) -> None:
@@ -302,8 +301,8 @@ def research_budget(settings, body, scope, route, history_context=None):
                       [pin.title for pin in scope.programs.values()]))
     if file is not None:
         settings = file_budget(settings)
-    elif ("choice" in route.categories or asks_for_advice(body.query) or is_torn(body.query)
-          or still_deciding(body.query, history_context, route)):
+    elif ("choice" in route.categories or asks_for_advice(body.query)
+          or is_torn(body.query, route) or still_deciding(body.query, history_context, route)):
         settings = advice_budget(settings)
     return settings, file
 

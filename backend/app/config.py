@@ -127,7 +127,9 @@ class Settings:
     llm_timeout_seconds: float = 60.0
     # The question router's decision model (docs/plans/question-router.md). Unset
     # means no model call: the router uses its fixed rules only. The endpoint and
-    # key default to LLM_BASE_URL and LLM_API_KEY.
+    # key default to LLM_BASE_URL and LLM_API_KEY. DECISION_MODEL_ENABLED=false is
+    # the off switch: it leaves the other settings in place and routes by rules.
+    decision_model_enabled: bool = True
     decision_model_id: str | None = None
     decision_base_url: str | None = None
     decision_api_key: str | None = field(default=None, repr=False)
@@ -507,6 +509,7 @@ def load_settings() -> Settings:
         worker_health_port=_int("WORKER_HEALTH_PORT", 0),
         profile_encryption_key=_optional("PROFILE_ENCRYPTION_KEY"),
         llm_timeout_seconds=_float("LLM_TIMEOUT_SECONDS", 60),
+        decision_model_enabled=_bool("DECISION_MODEL_ENABLED", True),
         decision_model_id=_optional("DECISION_MODEL_ID"),
         decision_base_url=_optional("DECISION_BASE_URL"),
         decision_api_key=_optional("DECISION_API_KEY"),

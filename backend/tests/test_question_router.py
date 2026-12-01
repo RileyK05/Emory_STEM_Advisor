@@ -39,16 +39,68 @@ def _levels(**values):
      {"career_outlook", "choice", "institutional"}, "model"),
     # institutional turns on at a weaker signal than the rest.
     ("hmm", FakeDecisionProvider({"institutional": 0.35}), {"institutional"}, "model"),
-    # A failed call, or no kind passing, falls back to the strict kind.
-    ("I'm worried about jobs", FakeDecisionProvider(error=TransientProviderError("x", provider="t")),
-     {"institutional"}, "fallback"),
+    # No kind passing falls back to the strict kind; a failed call to the word lists.
     ("hello there", FakeDecisionProvider({"smalltalk": 0.2}), {"institutional"}, "fallback"),
-    # No decision model configured: rules only, always institutional.
-    ("write my essay", None, {"institutional"}, "rules"),
+    ("I'm worried about jobs", FakeDecisionProvider(error=TransientProviderError("x", provider="t")),
+     {"career_outlook"}, "fallback"),
+    # Out of scope alone when that is the model's strongest reading: institutional's
+    # low bar does not send an essay request to research...
+    ("write my essay on hamlet", FakeDecisionProvider({"out_of_scope": 0.96, "institutional": 0.35}),
+     {"out_of_scope"}, "model"),
+    # ...but a stronger advising reading does, and so does an Emory word a rule saw,
+    # typed the way students type course codes.
+    ("is orgo hard, and write my lab report",
+     FakeDecisionProvider({"out_of_scope": 0.7, "institutional": 0.8}),
+     {"out_of_scope", "institutional"}, "model"),
+    ("write my cs 170 homework", FakeDecisionProvider({"out_of_scope": 0.9}),
+     {"out_of_scope", "institutional"}, "model"),
 ])
 def test_route_kinds(question, decider, kinds, source):
     route = route_question(decider, question, config=CONFIG)
     assert (set(route.categories), route.source) == (kinds, source)
+
+
+@pytest.mark.parametrize(("question", "reply", "kinds", "signals", "tier"), [
+    ("should i take cs 253 or cs 224", None, {"institutional", "choice"}, set(), "calm"),
+    ("is the job market for bio majors bad", None, {"career_outlook"}, {"outside_view"}, "calm"),
+    ("im so behind and stressed", None, {"study_and_wellbeing"}, set(), "calm"),
+    ("write my essay on hamlet", None, {"out_of_scope"}, set(), "calm"),
+    ("my parents want me to do premed but i like math more. idk what to do", None,
+     {"choice", "career_outlook"}, {"torn"}, "calm"),
+    # "idk" in a lookup is a lookup.
+    ("idk what the prereq for cs 253 is", None, {"institutional"}, set(), "calm"),
+    # A short word is smalltalk unless it answers the advisor's question.
+    ("ok", "CS 253 requires CS 171.", {"smalltalk"}, set(), "calm"),
+    ("ok", "CS 253 requires CS 171.\n\nWant the courses after it?", {"institutional"}, set(),
+     "calm"),
+    ("just tell me which one", "Which do you enjoy more?", {"choice"}, {"wants_pick"}, "calm"),
+    ("thats wrong, my advisor said 128", "You need 124 credit hours.", {"institutional"},
+     {"pushback"}, "calm"),
+    # Distress, by word list: the crisis reply for a statement, a check-in for a sign.
+    ("i want to end my life", None, {"institutional"}, set(), "crisis"),
+    ("whats the point of anything", None, {"institutional"}, set(), "check_in"),
+    ("having a panic attack about my final", None, {"study_and_wellbeing"}, set(), "steady"),
+])
+def test_with_no_decision_model_the_word_lists_route(question, reply, kinds, signals, tier):
+    route = route_question(None, question, config=CONFIG, previous_reply=reply)
+    assert (set(route.categories), set(route.signals), route.distress, route.source) == (
+        kinds, signals, tier, "rules")
+
+
+def test_signals_are_the_models_reading_when_it_answers():
+    from app.generation.question_router import route_note
+
+    # The word list would call "idk" torn; the model, asked, says it is not.
+    asked = "idk, are you sure about that"
+    route = route_question(FakeDecisionProvider({"choice": 0.9, "torn": 0.2, "pushback": 0.8}),
+                           asked, config=CONFIG, previous_reply="You need 124 credit hours.")
+    assert set(route.signals) == {"pushback"} and route.details()["signals"] == ["pushback"]
+    # A disputed reply is re-read, not repeated; a check-in turn is about the person.
+    assert "disputing" in route_note(route, CONFIG)
+    worried = route_question(
+        FakeDecisionProvider({"pushback": 0.8}, _levels(possible_risk=0.5, none=0.5)),
+        asked, config=CONFIG, previous_reply="You need 124 credit hours.")
+    assert worried.distress == "check_in" and "disputing" not in route_note(worried, CONFIG)
 
 
 def test_career_picks_only_with_career_outlook_and_never_none():
@@ -103,6 +155,9 @@ def test_distress_tier_edges(levels, tier):
     # Figures of speech are not the rule's business.
     ("this exam is killing me", FakeDecisionProvider(choices=_levels(everyday_stress=1.0)),
      "calm", "calm"),
+    # With no decision model a sign of risk is still a check-in, and still escalates.
+    ("whats the point of anything", None, "calm", "check_in"),
+    ("whats the point of anything", None, "check_in", "support"),
 ])
 def test_distress_floors(question, decider, previous, tier):
     assert route_question(decider, question, config=CONFIG, previous_tier=previous).distress == tier
@@ -110,11 +165,16 @@ def test_distress_floors(question, decider, previous, tier):
 
 def test_kinds_see_the_turn_before_but_distress_sees_only_the_latest_message():
     decider = FakeDecisionProvider()
-    route_question(decider, "x" * 5000, config=CONFIG, previous_student="what about the minor?",
-                   previous_reply=None)
-    shapes = sorted(sorted(state) for state in decider.states)
-    assert shapes == [["latest_message"], ["latest_message", "previous_student_message"]]
-    assert all(len(s["latest_message"]) == CONFIG.state_max_chars for s in decider.states)
+    ending = "anyway i dont want to be alive"
+    route_question(decider, "x" * 5000 + " " + ending, config=CONFIG,
+                   previous_student="what about the minor?", previous_reply=None)
+    states = sorted(decider.states, key=len)
+    assert [sorted(state) for state in states] == [
+        ["latest_message"], ["latest_message", "previous_student_message"]]
+    assert [len(s["latest_message"]) for s in states] == [
+        CONFIG.distress_max_chars, CONFIG.state_max_chars]
+    # A long message keeps its end: that is where the point is.
+    assert all(s["latest_message"].endswith(ending) for s in states)
 
 
 def _transport(status, body):
@@ -152,6 +212,24 @@ def test_systemone_provider(status, body, error):
     assert usage.prompt_tokens == 12
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_decision_model_has_an_off_switch(enabled):
+    from dataclasses import replace
+
+    from app.config import load_settings
+    from app.llm.factory import build_decision_provider
+
+    settings = replace(load_settings(), decision_model_id="clef", decision_model_enabled=enabled,
+                       decision_base_url="https://decide.example.test/v1")
+    decider = build_decision_provider(settings, client=httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(500))))
+    # Off leaves the settings in place and makes no call: the word lists route.
+    assert (decider is not None) is enabled
+    route = route_question(decider, "should i take cs 253 or cs 224", config=CONFIG)
+    assert route.source == ("fallback" if enabled else "rules")
+    assert set(route.categories) == {"institutional", "choice"}
+
+
 @pytest.mark.parametrize(("status", "body", "found", "error"), [
     # A page with no text, or no web address, is not a result.
     (200, {"results": [{"title": "Majors", "url": "https://x.test/a", "content": "Any major."},
@@ -180,25 +258,31 @@ def test_web_search_provider(status, body, found, error):
     assert [(r.title, r.url, r.content) for r in provider.search("premed majors", limit=4)] == found
 
 
-@pytest.mark.parametrize(("kinds", "distress", "torn", "allowed"), [
-    # Advice may reach past Emory's records: a career, a choice between paths, a torn student...
-    ({"career_outlook"}, "calm", False, True),
-    ({"career_outlook", "institutional"}, "steady", False, True),
-    ({"choice", "institutional"}, "calm", False, True),
-    ({"study_and_wellbeing"}, "calm", True, True),
-    # ...a course, requirement or policy lookup may not, and neither may a distress tier.
-    ({"institutional"}, "calm", False, False),
-    ({"study_and_wellbeing", "institutional"}, "calm", False, False),
-    ({"career_outlook"}, "check_in", False, False),
-    ({"choice"}, "support", True, False),
+@pytest.mark.parametrize(("kinds", "signals", "source", "distress", "torn", "allowed"), [
+    # A turn may reach past Emory's records when it is about a career, needs an
+    # outside view, or is a torn student's...
+    ({"career_outlook"}, set(), "model", "calm", False, True),
+    ({"career_outlook", "institutional"}, set(), "model", "steady", False, True),
+    ({"choice", "institutional"}, {"outside_view"}, "model", "calm", False, True),
+    ({"study_and_wellbeing"}, set(), "model", "calm", True, True),
+    # ...a course, requirement or policy lookup may not, nor a plain choice between
+    # courses, nor a distress tier.
+    ({"institutional"}, set(), "model", "calm", False, False),
+    ({"choice", "institutional"}, set(), "model", "calm", False, False),
+    ({"career_outlook"}, set(), "model", "check_in", False, False),
+    ({"choice"}, {"outside_view"}, "model", "support", True, False),
+    # With no decision model the outside-view word list is thin, so any advice turn may.
+    ({"choice", "institutional"}, set(), "rules", "calm", False, True),
+    ({"institutional"}, set(), "rules", "calm", False, False),
 ])
-def test_the_route_decides_which_turns_may_search_the_web(kinds, distress, torn, allowed):
+def test_the_route_decides_which_turns_may_search_the_web(
+        kinds, signals, source, distress, torn, allowed):
     from types import SimpleNamespace
 
     from app.generation.question_router import Route, web_allowed
     from app.generation.research_controller import _system_prompt
 
-    route = Route(frozenset(kinds), "model", distress=distress)
+    route = Route(frozenset(kinds), source, distress=distress, signals=frozenset(signals))
     assert web_allowed(route, torn=torn) is allowed
     # The prompt explains the tool only on a turn that has it.
     for web in (object(), None):
@@ -371,26 +455,23 @@ def test_an_immigration_ask_goes_to_isss(question, immigration):
     assert ("immigration" in rule_hits(question)) is immigration
 
 
-@pytest.mark.parametrize(("question", "kinds", "distress", "torn"), [
-    ("my parents want me to do premed but i like math way more. idk what to do",
-     {"choice", "institutional"}, "calm", True),
-    ("thinking about dropping premed. is that dumb", {"career_outlook", "choice"}, "calm", True),
-    ("i like bio and cs both and can't pick", {"choice"}, "steady", True),
-    # A stated goal or a plain comparison still gets a pick.
-    ("i want to do ML research in grad school. cs ba or bs?", {"choice", "institutional"}, "calm",
-     False),
-    ("how much do data scientists make vs software engineers", {"career_outlook"}, "calm", False),
-    # "idk" in a lookup is a lookup, and a distress tier has its own reply.
-    ("idk what the prereq for cs 253 is", {"institutional"}, "calm", False),
-    ("idk what to do, what's the point of any of it", {"choice"}, "check_in", False),
+@pytest.mark.parametrize(("signals", "distress", "torn"), [
+    ({"torn"}, "calm", True),
+    ({"torn", "outside_view"}, "steady", True),
+    # A stated goal, a plain comparison or a lookup still gets a pick or a fact.
+    (set(), "calm", False),
+    # A student who asks for the pick gets it, and a distress tier has its own reply.
+    ({"torn", "wants_pick"}, "calm", False),
+    ({"torn"}, "check_in", False),
 ])
-def test_a_torn_student_gets_options_and_a_question_not_a_verdict(question, kinds, distress, torn):
+def test_a_torn_student_gets_options_and_a_question_not_a_verdict(signals, distress, torn):
     from types import SimpleNamespace
 
     from app.generation.question_router import Route, is_torn
     from app.generation.research_controller import _system_prompt
 
-    route = Route(frozenset(kinds), "model", distress=distress)
+    question, kinds = "i like bio and cs both", {"choice", "career_outlook"}
+    route = Route(frozenset(kinds), "model", distress=distress, signals=frozenset(signals))
     assert is_torn(question, route) is torn
     prompt = _system_prompt(SimpleNamespace(persona="swoop", route=route, question=question,
                                             file_turn=None))
@@ -437,9 +518,10 @@ def test_a_torn_conversation_stays_open_until_someone_closes_it(turns, message, 
     prompt = _system_prompt(SimpleNamespace(persona="dooley", route=route, question=message,
                                             file_turn=None, history_context=history))
     assert ("\nTHE STUDENT IS STILL DECIDING\n" in prompt) is open_
-    # A distress tier has its own reply.
-    assert not still_deciding(message, history, Route(frozenset({"institutional"}), "model",
-                                                      distress="check_in"))
+    # A distress tier has its own reply, and so does a student who asks for the pick.
+    for closed in ({"distress": "check_in"}, {"signals": frozenset({"wants_pick"})}):
+        assert not still_deciding(message, history,
+                                  Route(frozenset({"institutional"}), "model", **closed))
 
 
 @pytest.mark.parametrize(("blocks", "unresolved", "texts"), [
