@@ -177,6 +177,16 @@ param workerMaxReplicas int = 14
 @maxValue(32)
 param workerConcurrency int = 24
 
+@description('Worker processes per worker replica, each running workerConcurrency job threads. A replica then has workerProcesses x workerConcurrency slots; more processes use more of its CPUs at the cost of a model and pools per process.')
+@minValue(1)
+@maxValue(8)
+param workerProcesses int = 1
+
+@description('API processes per API replica, sharing its port. More processes use more of the replica's CPUs at the cost of a model and pools per process.')
+@minValue(1)
+@maxValue(8)
+param apiProcesses int = 1
+
 @description('On scale-in or redeploy, seconds a worker waits for in-flight answers before requeueing them. The container gets 30 s more before it is killed (600 s at most). Keep it above RESEARCH_ADVICE_OPERATION_TIMEOUT_SECONDS (540) so the longest answer finishes instead of restarting.')
 @minValue(30)
 @maxValue(570)
@@ -726,6 +736,8 @@ module apps 'modules/apps.bicep' = if (deployApps) {
     workerMinReplicas: workerMinReplicas
     workerMaxReplicas: workerMaxReplicas
     workerConcurrency: workerConcurrency
+    workerProcesses: workerProcesses
+    apiProcesses: apiProcesses
     workerDrainSeconds: workerDrainSeconds
     dbPoolMaxSize: dbPoolMaxSize
     httpThreadpoolTokens: httpThreadpoolTokens

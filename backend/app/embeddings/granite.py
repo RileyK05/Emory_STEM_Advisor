@@ -147,10 +147,15 @@ def _load(settings: Settings) -> SentenceTransformer:
         cached = _models.get(key)
         if cached is None:
             threads = getattr(settings, "embedding_threads", 0)
-            if threads > 0:
-                import torch
+            if threads <= 0:
+                # Torch's default counts the host's cores; in a container that
+                # oversubscribes the CPUs it actually has.
+                from app.util.cpus import available_cpus
 
-                torch.set_num_threads(threads)
+                threads = available_cpus()
+            import torch
+
+            torch.set_num_threads(threads)
             snapshot = snapshot_download(
                 repo_id=settings.embedding_model_id, allow_patterns=_ALLOWED_FILES,
             )

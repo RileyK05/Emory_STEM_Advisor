@@ -46,6 +46,8 @@ param apiMaxReplicas int
 param workerMinReplicas int
 param workerMaxReplicas int
 param workerConcurrency int
+param workerProcesses int
+param apiProcesses int
 param workerDrainSeconds int
 
 param dbPoolMaxSize int
@@ -155,6 +157,8 @@ var appSettings = {
 
 var appEnv = concat(plainEnv(appSettings), secretEnv(appSecretEnv))
 var workerEnv = concat(appEnv, plainEnv({ WORKER_HEALTH_PORT: string(workerHealthPort) }))
+// scripts.serve reads it: API processes sharing the replica's port.
+var apiEnv = concat(appEnv, plainEnv({ API_PROCESSES: string(apiProcesses) }))
 
 // Migrations and backups are whole sessions, so they skip the pooler entirely.
 var migrateEnv = concat(
@@ -228,7 +232,7 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
             cpu: json('2.0')
             memory: '4Gi'
           }
-          env: appEnv
+          env: apiEnv
           probes: httpProbes(apiPort, '/health', '/ready')
           volumeMounts: dataVolumeMounts
         }
@@ -324,6 +328,8 @@ resource worker 'Microsoft.App/containerApps@2024-03-01' = {
             'scripts.worker'
             '--concurrency'
             string(workerConcurrency)
+            '--processes'
+            string(workerProcesses)
             '--drain-seconds'
             string(workerDrainSeconds)
           ]
@@ -353,7 +359,7 @@ resource worker 'Microsoft.App/containerApps@2024-03-01' = {
               type: 'postgresql'
               metadata: {
                 query: 'SELECT count(*) FROM jobs WHERE status = \'running\' OR (status = \'queued\' AND available_at <= now())'
-                targetQueryValue: string(workerConcurrency)
+                targetQueryValue: string(workerConcurrency * workerProcesses)
                 activationTargetQueryValue: '0'
               }
               auth: [

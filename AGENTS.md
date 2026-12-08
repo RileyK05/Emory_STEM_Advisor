@@ -182,7 +182,8 @@ From `backend/`:
 ../.venv/Scripts/python -m scripts.eval_retrieval [--cases FILE]
 ../.venv/Scripts/python -m scripts.serve                 # HTTP API on :8000
 ../.venv/Scripts/python -m scripts.worker                # background jobs and saved conversation turns
-../.venv/Scripts/python -m scripts.load_test --scenario query --requests 200 --concurrency 20   # fake-model load harness
+../.venv/Scripts/python -m scripts.load_test --scenario query --requests 200 --concurrency 20   # fake-model load harness, one process
+python -m scripts.load_stack up --api-processes 4 --worker-processes 8 --requests 300 --concurrency 300   # the deployed multi-process shape over real HTTP (Linux; PgBouncer if installed)
 ../.venv/Scripts/python -m scripts.schema_baseline       # baseline == legacy final schema, disposable DBs
 ../.venv/Scripts/python -m scripts.restore_consolidated BACKUP --data-dir NEW_DIRECTORY
 ../.venv/Scripts/python -m scripts.team_snapshot --backup FILE --maintenance-confirmed  # public data only, for teammates; never share a plain backup

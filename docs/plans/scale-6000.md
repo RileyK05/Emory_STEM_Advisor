@@ -138,6 +138,33 @@ That topology has not been run. Until it is, Tier 1 remains unproven and the
 provider plan remains the harder constraint: even with enough application slots,
 4,700 calls per 3 hours cannot serve 300 research turns at 4–12 calls each.
 
+## Using every core, and the multi-process stack
+
+`scripts.load_test` runs the API, workers and load generator in one Python
+process, so its numbers describe that process, not the deployment; Tier 1's
+miss on the 8-core dev host is partly that. The deployed shape now runs as:
+
+- **Across machines:** the ingress spreads requests over API replicas; KEDA adds
+  worker replicas for queued plus running jobs; workers claim with
+  `FOR UPDATE SKIP LOCKED`, so no two processes or replicas take one job.
+- **Across a replica's cores:** `API_PROCESSES` runs that many API processes on
+  one port (the kernel spreads connections), and `WORKER_PROCESSES` runs that
+  many worker processes under one supervisor that serves the health port,
+  forwards SIGTERM for the drain, and exits if a child dies. Both default to 1
+  until a measured run picks a value.
+- **Threads:** torch threads come from the container's cgroup quota
+  (`app/util/cpus.py`), not `os.cpu_count()`, which in a container reports the
+  host's cores; processes and job threads split that quota.
+- **Budget:** the connection preflight counts pools x roles x processes x replicas.
+
+`scripts.load_stack up` boots that shape on one Linux host with the same fake
+models: Postgres, PgBouncer in transaction mode when installed, N API processes,
+M worker processes and K load-generator processes over real HTTP, then prints
+completions, first-progress and full-answer percentiles, failed and open jobs,
+recorded model calls and peak server connections. It is the harness for the
+Tier 1 and Tier 2 runs on a large rented host. Verified on WSL Ubuntu: 60/60
+turns through PgBouncer with 2 API and 2 worker processes.
+
 ## What the deployed run must record
 
 Run Tier 1 and Tier 2 against the deployed stack with the same fake-provider

@@ -140,18 +140,22 @@ def test_connector_pools_by_default_and_falls_back_to_plain_connections_when_dis
 
 
 @pytest.mark.parametrize(
-    "max_connections,pool_size,replicas,roles,direct_url,allowed",
+    "max_connections,pool_size,replicas,roles,processes,direct_url,allowed",
     [
-        (70, 20, 1, 3, None, True),
-        (60, 20, 1, 3, None, False),
-        (100, 0, 5, 3, None, True),
+        (70, 20, 1, 3, 1, None, True),
+        (60, 20, 1, 3, 1, None, False),
+        (100, 0, 5, 3, 1, None, True),
+        # Each process of a replica opens its own pools.
+        (70, 20, 1, 3, 2, None, False),
+        (130, 20, 1, 3, 2, None, True),
         # Behind a pooler the pools are pooler clients; the pooler caps the server.
-        (60, 20, 12, 3, "postgresql://db:5432/advisor", True),
+        (60, 20, 12, 3, 4, "postgresql://db:5432/advisor", True),
     ],
-    ids=["exact-fit", "over-budget", "pooling-disabled", "behind-pooler"],
+    ids=["exact-fit", "over-budget", "pooling-disabled", "two-processes-over",
+         "two-processes-fit", "behind-pooler"],
 )
 def test_connection_budget_preflight_uses_the_server_max_connections(
-    max_connections, pool_size, replicas, roles, direct_url, allowed,
+    max_connections, pool_size, replicas, roles, processes, direct_url, allowed,
 ):
     class FakeConnection:
         def execute(self, _statement):
@@ -165,10 +169,11 @@ def test_connection_budget_preflight_uses_the_server_max_connections(
         database_url="postgresql://db:6432/advisor", database_direct_url=direct_url,
     )
     if allowed:
-        check_connection_budget(FakeConnection(), settings, roles=roles)
+        check_connection_budget(FakeConnection(), settings, roles=roles, processes=processes)
     else:
         with pytest.raises(ConnectionBudgetError, match="connection budget"):
-            check_connection_budget(FakeConnection(), settings, roles=roles)
+            check_connection_budget(FakeConnection(), settings, roles=roles,
+                                    processes=processes)
 
 
 def test_pool_settings_are_validated():

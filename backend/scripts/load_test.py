@@ -325,6 +325,16 @@ def _summary(label: str, statuses: Counter, latencies: list[float], elapsed: flo
         print(f"  throughput: {len(latencies) / elapsed:.2f} req/s over {elapsed:.1f}s")
 
 
+def _client(target, timeout: float) -> httpx.AsyncClient:
+    """A client for an in-process app, or for a real stack when `target` is its URL."""
+    if isinstance(target, str):
+        # Thousands of simulated students hold connections at once; no client cap.
+        return httpx.AsyncClient(base_url=target, timeout=timeout, limits=httpx.Limits(
+            max_connections=None, max_keepalive_connections=None))
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=target),
+                             base_url="http://localhost", timeout=timeout)
+
+
 def _pools() -> None:
     from app.db.connection import pool_stats
 
@@ -345,9 +355,7 @@ async def _run_arrivals(app, collection: str, rate: float, duration: float,
     details: Counter = Counter()
     latencies: list[float] = []
     waits: list[float] = []
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://localhost",
-                                 timeout=timeout) as client:
+    async with _client(app, timeout) as client:
         gate = asyncio.Semaphore(max_inflight)
         tasks = []
 
@@ -389,9 +397,7 @@ async def _run_arrivals(app, collection: str, rate: float, duration: float,
 
 async def _warmup(app, timeout: float, headers: dict[str, str] | None = None) -> None:
     """Run one request so per-process schema bootstrap is not measured as load."""
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://localhost",
-                                 timeout=timeout) as client:
+    async with _client(app, timeout) as client:
         await client.get("/api/collections", headers=headers or {})
 
 
@@ -400,9 +406,7 @@ async def _run_queries(app, collection: str, requests: int, concurrency: int,
     statuses: Counter = Counter()
     details: Counter = Counter()
     latencies: list[float] = []
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://localhost",
-                                 timeout=timeout) as client:
+    async with _client(app, timeout) as client:
         gate = asyncio.Semaphore(concurrency)
 
         async def one(index: int) -> None:
@@ -472,26 +476,25 @@ def _start_workers(settings: Settings, config, embedder, provider, count: int,
 
 
 async def _run_conversations(app, collection: str, requests: int, concurrency: int,
-                             timeout: float, poll_seconds: float, auth_provider
+                             timeout: float, poll_seconds: float, auth_provider,
+                             start_index: int = 0
                              ) -> tuple[Counter, list[float], list[float], float, str]:
     statuses: Counter = Counter()
     details: Counter = Counter()
     latencies: list[float] = []
     first_progress: list[float] = []
     polls = 0
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://localhost",
-                                 timeout=timeout) as client:
+    async with _client(app, timeout) as client:
         gate = asyncio.Semaphore(concurrency)
 
         async def one(index: int) -> None:
             nonlocal polls
             from app.auth.service import COOKIE_NAME
 
-            token = auth_provider.issue(f"load-workspace-{index}")
+            token = auth_provider.issue(f"load-workspace-{start_index + index}")
             headers = {
                 "Cookie": f"{COOKIE_NAME}={token}",
-                "Origin": "http://localhost",
+                "Origin": str(client.base_url).rstrip("/"),
             }
             async with gate:
                 start = time.perf_counter()

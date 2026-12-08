@@ -78,6 +78,8 @@ SETTINGS: dict[str, tuple[str, Callable[[str], object]]] = {
     "WORKER_MIN_REPLICAS": ("workerMinReplicas", int),
     "WORKER_MAX_REPLICAS": ("workerMaxReplicas", int),
     "WORKER_CONCURRENCY": ("workerConcurrency", int),
+    "WORKER_PROCESSES": ("workerProcesses", int),
+    "API_PROCESSES": ("apiProcesses", int),
     "WORKER_DRAIN_SECONDS": ("workerDrainSeconds", int),
     "DB_POOL_MAX_SIZE": ("dbPoolMaxSize", int),
     "HTTP_THREADPOOL_TOKENS": ("httpThreadpoolTokens", int),
