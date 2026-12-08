@@ -182,7 +182,7 @@ param workerConcurrency int = 24
 @maxValue(8)
 param workerProcesses int = 1
 
-@description('API processes per API replica, sharing its port. More processes use more of the replica's CPUs at the cost of a model and pools per process.')
+@description('API processes per API replica, sharing its port. More processes use more of the CPUs of the replica at the cost of a model and pools per process.')
 @minValue(1)
 @maxValue(8)
 param apiProcesses int = 1
