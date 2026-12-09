@@ -136,10 +136,12 @@ def create_app(
 ) -> FastAPI:
     from app.api.body_limit import MaxBodyMiddleware, NulTextMiddleware
     from app.auth.factory import build_auth_service
+    from app.db import queries
     from app.db.connection import connect
     from app.ops.readiness import ReadinessProbe
     from app.runtime import build_runtime
 
+    queries.preload()
     app = FastAPI(title="Emory STEM Advisor API")
     runtime = build_runtime(settings, config=config, embedder=embedder, provider=provider)
     state = app.state

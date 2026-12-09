@@ -23,6 +23,7 @@ from app.db.bootstrap import prepare_database
 from app.db.budget import API_POOL_ROLES, check_connection_budget
 from app.db.connection import open_connection, resolved_database_url
 from app.util.cpus import share_of_cpus
+from app.util.fds import raise_open_file_limit
 
 
 def main() -> None:
@@ -42,6 +43,7 @@ def main() -> None:
         # uvicorn's processes cannot share one listening socket on Windows; they hang.
         parser.error("--processes above 1 needs Linux or macOS (production runs Linux)")
     settings = load_settings()
+    raise_open_file_limit()  # the API processes inherit it
     if args.processes > 1 and settings.embedding_threads == 0:
         # Every process loads its own embedding model; split the CPUs between them.
         os.environ["EMBEDDING_THREADS"] = str(share_of_cpus(args.processes))

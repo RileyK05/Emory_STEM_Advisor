@@ -258,18 +258,31 @@ def _split(total: int, parts: int) -> list[int]:
     return [total // parts + (1 if index < total % parts else 0) for index in range(parts)]
 
 
-def _sample_connections(dsn: str, stop: threading.Event, peak: Counter) -> None:
+def _sample_connections(dsn: str, stop: threading.Event, peak: Counter,
+                        idle_queries: Counter) -> None:
     from app.db.connection import connect
 
     while not stop.wait(1.0):
         try:
             conn = connect(dsn)
             try:
-                row = conn.execute("SELECT count(*) AS n FROM pg_stat_activity "
-                                   "WHERE backend_type = 'client backend'").fetchone()
+                row = conn.execute(
+                    "SELECT count(*) AS n, count(*) FILTER (WHERE state = 'idle in transaction')"
+                    " AS idle_tx, count(*) FILTER (WHERE state = 'active') AS active"
+                    " FROM pg_stat_activity WHERE backend_type = 'client backend'").fetchone()
+                held = conn.execute(
+                    r"SELECT left(regexp_replace(query, '\s+', ' ', 'g'), 90) AS query"
+                    " FROM pg_stat_activity WHERE state = 'idle in transaction'"
+                    " AND state_change < now() - interval '1 second'").fetchall()
             finally:
                 conn.close()
             peak["server_connections"] = max(peak["server_connections"], int(row["n"]))
+            # A transaction left open while a turn waits on a model pins a pooled
+            # server connection; this shows how many were pinned at once.
+            peak["idle_in_transaction"] = max(peak["idle_in_transaction"], int(row["idle_tx"]))
+            for item in held:
+                idle_queries[item["query"]] += 1
+            peak["active"] = max(peak["active"], int(row["active"]))
         except Exception as exc:  # noqa: BLE001 - sampling is diagnostics only
             print(f"  (connection sample failed: {type(exc).__name__})", file=sys.stderr)
 
@@ -332,7 +345,9 @@ def _up(args) -> None:
 
         stop = threading.Event()
         peak: Counter = Counter()
-        sampler = threading.Thread(target=_sample_connections, args=(dsn, stop, peak),
+        idle_queries: Counter = Counter()
+        sampler = threading.Thread(target=_sample_connections,
+                                   args=(dsn, stop, peak, idle_queries),
                                    daemon=True)
         sampler.start()
         started = time.perf_counter()
@@ -352,14 +367,18 @@ def _up(args) -> None:
         stop.set()
 
         statuses: Counter = Counter()
-        latencies, first = [], []
+        latencies, first, errors = [], [], []
         for result in results:
             statuses.update(result["statuses"])
+            if " errors=" in result["extra"]:
+                errors.append(result["extra"].split(" errors=", 1)[1])
             latencies += result["latencies"]
             first += result["first"]
         load_test._summary(
             f"{args.scenario} (multi-process, real HTTP)", statuses, latencies, elapsed,
             extra=f"concurrency={args.concurrency} across {len(jobs)} drivers")
+        for line in errors:
+            print(f"  driver errors: {line[:400]}")
         if first:
             print(f"  first progress ms: p50={load_test._percentile(first, 0.50) * 1000:.0f} "
                   f"p95={load_test._percentile(first, 0.95) * 1000:.0f} "
@@ -378,7 +397,10 @@ def _up(args) -> None:
         print(f"  jobs: failed={jobs_row['failed']} still open={jobs_row['open']}")
         print(f"  model calls recorded: {calls}")
         print(f"  peak server connections: {peak['server_connections']} "
-              f"(max_connections={max_conn}, {mode})")
+              f"(max_connections={max_conn}, {mode}); peak active {peak['active']}, "
+              f"peak idle in transaction {peak['idle_in_transaction']}")
+        for query, seen in idle_queries.most_common(5):
+            print(f"  idle in transaction after: {query!r} (sampled {seen}x)")
     finally:
         for process in processes:
             if process.poll() is None:
@@ -439,6 +461,9 @@ def main() -> None:
     up.add_argument("--startup-seconds", type=float, default=120.0)
     up.add_argument("--keep-data", action="store_true")
     args = parser.parse_args()
+    from app.util.fds import raise_open_file_limit
+
+    raise_open_file_limit()  # thousands of client sockets; children inherit it
     if args.role == "api":
         _serve_api(args)
     elif args.role == "worker":

@@ -220,6 +220,12 @@ npm run format:check    # Prettier over src/**/*.{ts,tsx}; `npm run format` fixe
   separate `tool_execution` role. Run API handlers release bootstrap and pooled
   request borrows before store-owned transactions — conversation abandon returns
   its request borrow before `JobStore.cancel`; never nest same-pool borrows.
+- Request dependencies that touch the pool (`get_conn`, `get_principal`,
+  `ensure_database_ready_dependency`) first take `request_database_slot`, an
+  event-loop semaphore: a sync dependency waiting for a connection on a
+  threadpool thread starves the routes that would return one. A new such
+  dependency takes the slot too. Never discover files with `Path.glob` in a
+  cached loader: it reads an unlistable directory (out of descriptors) as empty.
 - Deployment defaults live only in `infra/main.bicep`'s parameters.
   `deploy/azure/write-params.py` maps environment variables to parameters and
   sends only the ones that are set; never repeat a default in `deploy.sh`.

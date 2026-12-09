@@ -6,6 +6,7 @@ from fastapi import Depends, HTTPException, Request
 
 from app.auth.models import Principal
 from app.auth.service import COOKIE_NAME
+from app.db.request_slot import request_database_slot
 
 
 def _boundary(request: Request, service) -> None:
@@ -43,7 +44,11 @@ def _auth_provider(request: Request):
     return provider
 
 
-def get_principal(request: Request) -> Principal:
+def get_principal(
+    request: Request,
+    # The auth service may look the session up in the pool.
+    _slot: Annotated[None, Depends(request_database_slot)],
+) -> Principal:
     service = _auth_provider(request)
     if service is None:
         raise HTTPException(status_code=503, detail="authentication is not configured")

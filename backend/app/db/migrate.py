@@ -39,7 +39,7 @@ def _discover() -> list[tuple[int, str, Path]]:
 def _discover_directory(directory: Path, *, start: int = 1) -> list[tuple[int, str, Path]]:
     found: list[tuple[int, str, Path]] = []
     seen: dict[int, str] = {}
-    for path in sorted(directory.glob("*.sql")):
+    for path in queries.sql_files(directory):
         match = _FILE_RE.match(path.name)
         if not match:
             raise MigrationError(f"malformed migration filename: {path.name}")

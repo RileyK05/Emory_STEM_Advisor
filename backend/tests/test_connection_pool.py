@@ -250,6 +250,31 @@ def test_api_requests_share_a_small_pool_and_return_every_connection(dsn):
     assert stats["pool_available"] == stats["pool_size"]  # nothing leaked
 
 
+def test_a_burst_larger_than_the_threadpool_never_stalls_the_pool(dsn):
+    # Sync dependencies borrow on a thread and the route needs another: once every
+    # thread waited inside a borrow, the requests holding connections could not
+    # run, and the burst failed with 503s at the pool timeout (the load-stack run).
+    import asyncio
+
+    import httpx
+
+    from app.api import create_app
+    from tests.fakes import FakeEmbedder, FakeProvider
+
+    settings = replace(load_settings(), database_url=dsn, db_pool_max_size=2,
+                       http_threadpool_tokens=3, db_pool_timeout_seconds=3.0)
+    app = create_app(settings=settings, allow_test_client=True,
+                     embedder=FakeEmbedder(dim=8), provider=FakeProvider())
+
+    async def burst() -> list[int]:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            replies = await asyncio.gather(*(client.get("/api/collections") for _ in range(30)))
+        return [reply.status_code for reply in replies]
+
+    assert asyncio.run(burst()) == [200] * 30
+
+
 def test_run_routes_do_not_hold_bootstrap_connection_while_job_store_borrows(dsn):
     from fastapi.testclient import TestClient
 

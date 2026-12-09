@@ -1,5 +1,8 @@
 """Named-query loader tests. No database needed."""
 
+import errno
+import os
+
 import pytest
 
 from app.db import queries
@@ -53,3 +56,18 @@ def test_leading_comments_and_blank_lines_allowed(tmp_path):
 def test_get_unknown_name_raises():
     with pytest.raises(KeyError):
         queries.get("definitely_not_a_real_query")
+
+
+def test_a_process_out_of_descriptors_fails_loudly_and_recovers(monkeypatch):
+    # Path.glob reads an unlistable directory as empty; a cached empty query set
+    # then failed every lookup for the life of the process (the 6,000-turn run).
+    def exhausted(*_args, **_kwargs):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    queries._load.cache_clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "listdir", exhausted)
+        patch.setattr(os, "scandir", exhausted)
+        with pytest.raises(OSError):
+            queries.get("lock_schema_migrations")
+    assert queries.get("lock_schema_migrations")

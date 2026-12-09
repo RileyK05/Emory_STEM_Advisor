@@ -50,6 +50,7 @@ from app.jobs.worker import (
 )
 from app.ops.readiness import ReadinessProbe
 from app.util.cpus import share_of_cpus
+from app.util.fds import raise_open_file_limit
 
 
 def _drain_source_invalidations(connect, worker_id: str) -> None:
@@ -219,6 +220,7 @@ def main() -> None:
         parser.error("--once claims one job in one process; drop --processes")
 
     settings = load_settings()
+    raise_open_file_limit()  # child processes inherit it
     health_port = settings.worker_health_port if args.health_port is None else args.health_port
     if not 0 <= health_port <= 65535:
         parser.error("--health-port must be between 0 (disabled) and 65535")

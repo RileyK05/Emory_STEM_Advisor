@@ -502,6 +502,7 @@ async def _run_conversations(app, collection: str, requests: int, concurrency: i
                     created = await client.post(
                         "/api/conversations", json={"title": f"load {index}"}, headers=headers,
                     )
+                    created.raise_for_status()
                     conversation = created.json()["conversationId"]
                     request_id = str(uuid4())
                     started = await client.post(

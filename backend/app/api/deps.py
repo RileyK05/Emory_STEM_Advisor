@@ -14,6 +14,7 @@ from app.db.bootstrap import prepare_database
 from app.db.collections import UnknownCollection
 from app.db.collections import resolve_collection as lookup_collection
 from app.db.connection import connector
+from app.db.request_slot import BUSY_DETAIL, request_database_slot
 from app.embeddings.base import Embedder
 from app.jobs.store import JobStore
 from app.llm.base import Provider
@@ -51,7 +52,7 @@ def open_ready_connection(app_state):
     try:
         conn = connector(app_state.settings)()
     except PoolTimeout:
-        raise HTTPException(status_code=503, detail="database is busy; retry shortly") from None
+        raise HTTPException(status_code=503, detail=BUSY_DETAIL) from None
     try:
         ensure_database_ready(app_state, conn)
     except BaseException:
@@ -60,7 +61,10 @@ def open_ready_connection(app_state):
     return conn
 
 
-def get_conn(request: Request) -> Iterator:
+DatabaseSlot = Annotated[None, Depends(request_database_slot)]
+
+
+def get_conn(request: Request, _slot: DatabaseSlot) -> Iterator:
     """A request-scoped connection.
 
     Tests set `app.state.override_conn` to the fixture connection. Production
@@ -77,7 +81,7 @@ def get_conn(request: Request) -> Iterator:
         conn.close()
 
 
-def ensure_database_ready_dependency(request: Request) -> None:
+def ensure_database_ready_dependency(request: Request, _slot: DatabaseSlot) -> None:
     """Bootstrap schema with a short borrow, returned before the route runs.
 
     Store-backed routes use their own transaction-scoped connection. This
