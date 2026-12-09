@@ -175,8 +175,9 @@ file by the `trace_id` in the file's provenance and split by operation.
   peak queues instead of being refused below worker capacity.
 - **Not verified on Azure yet:** whether the scaler reaches the private
   database endpoint, the PgBouncer parameter names and values, and
-  `terminationGracePeriodSeconds` on API version 2024-03-01. The deployed Tier 1
-  load test in `scale-6000.md` is the acceptance check.
+  `terminationGracePeriodSeconds` on API version 2024-03-01. The same shape
+  already passes Tier 1 on one 64-core host through PgBouncer (`scale-6000.md`);
+  the deployed run is the final acceptance check.
 
 ## Follow-ups, not done (each needs a decision or a live check)
 

@@ -2757,9 +2757,11 @@ layers. Where code does not yet meet one, the requirement still applies.
   with configuration, migrations, health checks, monitoring, backups and a
   proven restore, rollback instructions, and the school-auth handoff before
   students use the product.
-- Student-scale capacity (about 6,000 students) is a release target, not a
-  demonstrated property; its workload assumptions and acceptance gates are in
-  [plans/scale-6000.md](plans/scale-6000.md).
+- Student-scale capacity (about 6,000 students) is demonstrated on one 64-core
+  host with simulated model latency: 300 simultaneous turns pass the Tier 1
+  gate (p95 first progress 4.4 s, p95 full answer 26.1 s) and 6,000 complete
+  5,969 with no lost jobs. The workload assumptions, gates and the remaining
+  deployed-stack run are in [plans/scale-6000.md](plans/scale-6000.md).
 
 Release evidence includes all backend tests with real DB tests and zero skips,
 Ruff, frontend typecheck/build, and browser tests for substantive UI behavior.

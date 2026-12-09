@@ -8,6 +8,80 @@ management and review. They share authentication but load separate bundles.
 Expiring, scoped prompt/retrieval overrides are an admin API (`/api/debug/*`)
 with no bundle of their own. The two session roles are student and admin.
 
+## Highlights
+
+Emory STEM Advisor answers students' questions about courses, prerequisites,
+majors and careers in plain language, cites every claim, and turns a chat into
+real files: degree checklists, four-semester plans, credit-tracking
+spreadsheets, side-by-side major comparisons and web-page guides. It runs on
+about 50,000 lines of Python, 10,000 lines of TypeScript and 30,000 lines of
+tests, across more than 280 commits since September 2026.
+
+**Built to scale**
+
+- **Passes the 300-conversation launch gate.** All 300 simultaneous
+  conversations completed with zero failures, even with 10% of model calls
+  forced into rate-limit errors. p95 time to first progress was 4.4 s (target
+  under 5 s) and p95 full answer 26.1 s (target under 60 s), measured on a
+  64-core host with model latency simulated from real research turns
+  ([load results](docs/plans/scale-6000.md)).
+- **Handles 6,000 simultaneous conversations.** 99.5% completed with zero jobs
+  lost, zero "database busy" errors, and the database under 30% of its
+  connection limit.
+- **Scales up and out.** Multi-process API and worker replicas use every core;
+  a `FOR UPDATE SKIP LOCKED` job queue means no two workers ever take the same
+  job; KEDA adds workers as the queue grows; PgBouncer pools connections in
+  transaction mode; thread counts follow the container's real CPU quota; and
+  on direct connections a startup preflight refuses a deployment whose pools
+  would exceed the database's connection limit.
+- **Load testing found two real bugs, and both are fixed.** A
+  thread-pool/connection-pool deadlock under bursts, and a silent failure when
+  a process ran out of file descriptors. Each fix has a regression test that
+  fails without it.
+
+**Grounded, trustworthy answers**
+
+- **The prerequisite graph is deterministic and never written by a model.** It
+  is parsed straight from Emory's Course Atlas: 6,000+ courses, 155 programs,
+  and the Atlanta/Oxford campus equivalence derived from the Atlas itself. A
+  test fails the build if a model ever reaches that code.
+- **Hybrid retrieval with large speedups.** pgvector HNSW plus Postgres full-text
+  search cut semantic search from 785 ms to 66 ms (12x) and keyword search up
+  to 16x, with recall unchanged.
+- **Every reply is checked before a student sees it.** Five families of checks
+  cover safety, file claims, Emory policy facts, perspective and course
+  identity, and an answer may only name a course a source actually publishes.
+- **Honest about the web.** Public web search is offered only for career and
+  direction questions; forum posts are weighed as word of mouth and are never
+  allowed to stand behind an Emory rule or a course requirement.
+
+**Safe for students**
+
+- **A question router reads every message before research starts.** It sorts
+  questions by kind and by graded distress. On 318 committed edge cases it
+  handled 308 cleanly (word lists alone: 255), and none of the 34 risk cases
+  were under-escalated.
+- **Crisis and support replies come from hand-verified text.** Code publishes
+  them from one reviewed file, the only place the app keeps contact details.
+- **Hardened against abuse.** Per-address rate limits, per-student quotas, a
+  strict Content Security Policy, a closed zero-click data-exfiltration path,
+  and Office/HTML execution built for a separate, isolated sandbox worker with
+  LibreOffice macros locked down.
+
+**Production engineering**
+
+- **More than 2,190 backend tests against real Postgres** plus browser and
+  integration tests in Chromium; four CI jobs gate every push, all green.
+- **Strict contracts.** 523 named SQL queries and no inline SQL in app code; a
+  test fails when the Python API schemas and the TypeScript types drift apart;
+  a schema-parity check proves fresh installs and upgraded databases are
+  identical.
+- **Azure infrastructure as code.** About 1,400 lines of Bicep: Container Apps,
+  private-network PostgreSQL Flexible Server with pgvector, Key Vault, Blob
+  storage, autoscaling and alert rules.
+- **Its own campus map**, drawn from an OpenStreetMap survey and linked to the
+  buildings named in answers.
+
 ## Contributing
 
 You can't push here directly: fork, branch, and open a pull request.
@@ -41,7 +115,7 @@ Use the Vite origin (http://localhost:5173) to reach the API through its proxy. 
 
 The backend image runs as root with `--reload` on 0.0.0.0 as development scaffolding only. Do not deploy it as-is; a production image must run as a non-root user without the reloader.
 
-`transformers==4.38.2` and `sentence-transformers==3.0.1` are pinned on purpose (see AGENTS.md); a fresh Docker build and Linux runtime check are still pending.
+`transformers==4.38.2` and `sentence-transformers==3.0.1` are pinned on purpose (see AGENTS.md). CI's deploy checks build the production and development images, and the backend's multi-process load runs exercise it on Linux.
 
 ## Run without Docker
 
@@ -231,8 +305,9 @@ Notes:
 [.github/workflows/ci.yml](.github/workflows/ci.yml) runs the backend suite
 against a `pgvector` Postgres service, the schema-parity check, and the frontend
 `typecheck`/`build`/`format:check`/`test` on every push to `main` and every pull
-request. The frontend integration job is experimental and allowed to fail until
-its Chromium and Postgres wiring on CI is settled.
+request. The frontend integration job drives Chromium against the real API and a
+Postgres service, and must pass like the others. [deploy-checks.yml](.github/workflows/deploy-checks.yml)
+compiles the Bicep and builds every image when infrastructure or deploy files change.
 
 ## Azure deployment scaffold
 

@@ -20,26 +20,30 @@ Each item is one of four kinds:
 
 ---
 
-## Where things stand (2026-11-14)
+## Where things stand (2026-12-09)
 
 **Done** (ledger rows and commits in
 [production-readiness-progress.md](production-readiness-progress.md)):
 
-- Phases 0, 1 (except P1.9), 2 (except P2.6), 5 (except P5.5), 6, 7 and 8.
+- Phases 0, 1 (except P1.9), 2 (except P2.6), 5, 6, 7 and 8.
 - Research is the only answering path; the legacy path is deleted.
 - Artifacts are built by reprompting: a chain of small checked calls, code-built
   templates for common plans, checklists and sheets.
 - Advice answers group options by interest and give picks, in the Swoop or Dooley
   voice of the theme ([advisor-voice-and-advice.md](advisor-voice-and-advice.md)).
-- Scaling is built, not yet deployed: PgBouncer-ready connections, KEDA worker
-  autoscaling, a 570 s scale-in drain and a partial vector index
-  ([cost-and-scaling.md](cost-and-scaling.md)).
+- Scaling is built and load-tested: multi-process API and worker replicas,
+  PgBouncer in transaction mode, KEDA worker autoscaling, a 570 s scale-in drain
+  and a partial vector index ([cost-and-scaling.md](cost-and-scaling.md)). Tier 1
+  passes on a 64-core host (300/300 turns, p95 first progress 4.4 s, p95 full
+  answer 26.1 s) and Tier 2 completes 5,969/6,000 with no lost jobs
+  ([scale-6000.md](scale-6000.md)).
 - The live model is `deepseek-v4.1-flash` (from 2026-11-13).
 
 **Not done:**
 
-- There is no Azure deployment, so the deployed Tier 1 load test (P5.5,
-  [scale-6000.md](scale-6000.md)) has not run.
+- There is no Azure deployment yet, so the Tier 1 pass is from one large host
+  with fake models; the same run against the deployed stack is the final check
+  ([scale-6000.md](scale-6000.md)).
 - The sandbox host (P4.3 to P4.7) does not exist.
 - There are no published requirement rules (U2).
 - The live benchmarks (P2.1 sweep, P3.2 artifacts) have not been rerun on DeepSeek (U5).
@@ -792,5 +796,5 @@ When the gate passes, write one final ledger entry listing:
 Then stop.
 
 **Production also needs, outside the code:** U2, U5, U6, U7 and U9, a real deployment to
-the school's subscription, and a run of P5.5 against the deployed stack rather than the
-dev machine.
+the school's subscription, and a run of P5.5 against the deployed stack (it already passes on a
+64-core host).

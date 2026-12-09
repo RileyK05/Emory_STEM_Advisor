@@ -15,6 +15,17 @@ The round reports (rounds 4 to 6, the 2026-10-28 LLM error suite and the
 dispositions below are their record. Items still open are carried in
 [production-launch.md](../plans/production-launch.md#open-items-carried-from-retired-plans).
 
+## Load run (2026-12-09)
+
+Found by the multi-process load stack on a rented 64-core host; after both fixes
+Tier 1 passes (300/300, p95 first progress 4.4 s, p95 full answer 26.1 s) and
+Tier 2 completes 5,969/6,000 with no lost jobs ([scale-6000.md](../plans/scale-6000.md)).
+
+| Finding | Disposition |
+| --- | --- |
+| An API process out of file descriptors failed every later request with "unknown query name" | Fixed. `Path.glob` swallows `OSError`, so the named-query loader read the directory as empty and `lru_cache` kept it. Listing now raises, an empty set is refused and never cached, queries load at startup, and `serve`, `worker` and `load_stack` raise the soft descriptor limit to the hard one. A test simulates `EMFILE`. |
+| A burst larger than the threadpool deadlocked the connection pool until every waiter timed out | Fixed. Sync dependencies borrowed on every thread while the routes holding connections had none to finish on. Pool-touching dependencies first take an event-loop slot (`app/db/request_slot.py`). A test sends 30 concurrent requests at a 2-connection pool and 3 threads: all succeed, where the old code returned 503s. |
+
 ## Round 6 (2026-10-31)
 
 | Finding | Disposition |

@@ -138,8 +138,8 @@ defaults below. The important ones:
 | `API_MIN_REPLICAS` / `API_MAX_REPLICAS` | `1` / `10` | HTTP concurrency rule at 50 |
 | `WORKER_MIN_REPLICAS` / `WORKER_MAX_REPLICAS` | `2` / `14` | Scales on queued plus running jobs (see below) |
 | `WORKER_CONCURRENCY` | `24` | Jobs per worker process |
-| `WORKER_PROCESSES` | `1` | Worker processes per replica; the scaler's target is `WORKER_CONCURRENCY` x this |
-| `API_PROCESSES` | `1` | API processes per replica sharing its port (`scripts.serve --processes`) |
+| `WORKER_PROCESSES` | `1` | Worker processes per replica; the scaler's target is `WORKER_CONCURRENCY` x this. Tier 1 passed with 10 per 64-core host |
+| `API_PROCESSES` | `1` | API processes per replica sharing its port (`scripts.serve --processes`). Tier 1 passed with 4 per 64-core host |
 | `WORKER_DRAIN_SECONDS` | `570` | SIGTERM drain before requeueing; grace is 30 s more (570 max, above the 540 s advice timeout) |
 | `DB_POOL_MAX_SIZE` | `30` | Per process and role; pooler clients when PgBouncer is on |
 | `POSTGRES_POOLER` | `true` | Built-in PgBouncer, transaction mode (ignored on Burstable) |
