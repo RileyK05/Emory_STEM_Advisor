@@ -26,6 +26,9 @@ _GRADE_RE = re.compile(
     r"\b(?:grade\s+of\s+[A-D][+-]?|[A-D][+-]?\s+or\s+(?:better|higher))\b",
     re.IGNORECASE,
 )
+# A grade threshold blocks a course here; a term plan assumes the student meets it.
+GRADE_CONDITION = _GRADE_RE
+_COURSE_CODE = re.compile(r"[A-Z][A-Z_]{1,11} \d{3}[A-Z]{0,3}")
 
 
 @dataclass(frozen=True)
@@ -585,13 +588,15 @@ def pack_terms(
     max_credits: float = 16.0,
     max_courses: int = 5,
     max_terms: int = 8,
+    first_season: str = "Fall",
 ) -> TermPacking:
     """Pack prerequisite stages into terms with a credit and course cap.
 
     The stages still decide the order. A course can move into a term as soon as
     its own selected prerequisites are in an earlier term, which lets two
     adjacent stages overlap without ever putting a course before its
-    prerequisite. A course's known offered seasons are a preference; when no
+    prerequisite. Among ready courses, the one with the longest chain still
+    waiting on it goes first. A course's known offered seasons are a preference; when no
     season-matching course can fill a term, a ready course is used anyway so a
     sparse offering record cannot deadlock the plan.
     """
@@ -611,6 +616,21 @@ def pack_terms(
             left, right = unit_of[code], unit_of[dependency]
             if left != right:
                 dependencies[left].add(right)
+    # Critical path first: a ready course with a long chain still behind it goes
+    # before one nothing depends on, so an elective never pushes MATH 111 (and the
+    # four courses waiting on it) back a term.
+    dependents: dict[tuple[str, ...], set[tuple[str, ...]]] = {unit: set() for unit in units}
+    for unit, needs in dependencies.items():
+        for need in needs:
+            dependents[need].add(unit)
+    height: dict[tuple[str, ...], int] = {}
+
+    def height_of(unit: tuple[str, ...]) -> int:
+        if unit not in height:
+            height[unit] = 0  # a cycle cannot recurse forever
+            height[unit] = 1 + max((height_of(d) for d in dependents[unit]), default=0)
+        return height[unit]
+
     credit_value = credits or {}
     offered = seasons or {}
     done_codes = set(completed)
@@ -618,7 +638,7 @@ def pack_terms(
     remaining = set(units)
     terms: list[tuple[str, ...]] = []
     term_credits: list[float] = []
-    cycle = ("Fall", "Spring")
+    cycle = ("Fall", "Spring") if first_season == "Fall" else ("Spring", "Fall")
 
     def credits_of(unit) -> float:
         return sum(float(credit_value.get(code, 3.0)) for code in unit)
@@ -631,7 +651,7 @@ def pack_terms(
         eligible = sorted(
             (unit for unit in remaining
              if dependencies[unit] <= done_units and not set(unit) & done_codes),
-            key=lambda unit: (min(stage_of[code] for code in unit), unit),
+            key=lambda unit: (-height_of(unit), min(stage_of[code] for code in unit), unit),
         )
         chosen: list[tuple[str, ...]] = []
         used = 0.0
@@ -669,3 +689,205 @@ def pack_terms(
 def _offered_in(code: str, seasons: Mapping[str, frozenset[str]], season: str) -> bool:
     known = seasons.get(code)
     return not known or season.casefold() in known
+
+
+# A course in a written-out plan is placed wrong (an error) or placed on an
+# assumption the checker cannot confirm (a caution).
+@dataclass(frozen=True)
+class CourseCheck:
+    code: str
+    term: int
+    problems: tuple[dict, ...] = ()
+    cautions: tuple[dict, ...] = ()
+    # (prerequisite, term it is in); term 0 means the student already took it.
+    builds_on: tuple[tuple[str, int], ...] = ()
+
+
+@dataclass(frozen=True)
+class TermCheck:
+    season: str
+    credits: float
+    courses: tuple[CourseCheck, ...]
+    problems: tuple[dict, ...] = ()
+    cautions: tuple[dict, ...] = ()
+
+
+@dataclass(frozen=True)
+class PlanCheck:
+    terms: tuple[TermCheck, ...]
+    # (course, prerequisite) pairs the plan satisfies inside its own terms.
+    prerequisites: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def problem_count(self) -> int:
+        return sum(len(term.problems) + sum(len(c.problems) for c in term.courses)
+                   for term in self.terms)
+
+    @property
+    def caution_count(self) -> int:
+        return sum(len(term.cautions) + sum(len(c.cautions) for c in term.courses)
+                   for term in self.terms)
+
+
+def check_terms(
+    terms: Sequence[Sequence[str]],
+    seasons: Sequence[str],
+    *,
+    courses: Mapping[str, CourseRequirement],
+    completed: Sequence[str] = (),
+    campus_equivalents: Mapping[str, frozenset[str]] | None = None,
+    credits: Mapping[str, float] | None = None,
+    offered: Mapping[str, frozenset[str]] | None = None,
+    max_credits: float = 16.0,
+    max_courses: int = 5,
+) -> PlanCheck:
+    """Check a schedule someone wrote out, term by term, against the parsed graph.
+
+    This is the other half of `pack_terms`: that builds a schedule, this one
+    tests a given one. Each course must come after its prerequisites (in an
+    earlier term, or completed) and with its corequisites (the same term or
+    earlier), in a season it is offered, inside the term's load. Every course
+    that passes says what it builds on and where, so a reader sees the chain
+    as well as the breaks. Requirements the parser could not read, conditions
+    and a summer course not seen in a captured summer are cautions: the checker
+    cannot confirm them, and it never guesses.
+    """
+    equivalents = campus_equivalents or {}
+    credit_value = credits or {}
+    seasons_offered = offered or {}
+
+    def names(code: str) -> set[str]:
+        canonical = normalize_code(code) or code
+        return {code, canonical, *equivalents.get(code, ()), *equivalents.get(canonical, ())}
+
+    done = {normalize_code(code) or code for code in completed}
+    done_names = {name for code in done for name in names(code)}
+    completed_aliases = frozenset(done_names - done)
+    first_term: dict[str, int] = {}
+    for index, codes in enumerate(terms, 1):
+        for code in codes:
+            for name in names(code):
+                first_term.setdefault(name, index)
+
+    def placed(code: str) -> int | None:
+        return min((first_term[n] for n in names(code) if n in first_term), default=None)
+
+    def order_issue(blocker: SequenceBlocker, index: int, coreq: bool) -> tuple[str, dict]:
+        kind = "corequisite" if coreq else "prerequisite"
+        if blocker.reason in {"missing_prerequisite", "unknown_course"}:
+            groups: tuple[tuple[str, ...], ...] = (
+                (blocker.alternatives[0] if blocker.alternatives else blocker.code,),)
+        elif blocker.reason == "alternative_required":
+            groups = blocker.alternative_groups or tuple((c,) for c in blocker.alternatives)
+        elif blocker.reason == "unresolved_condition":
+            return "caution", {"kind": "condition_unchecked",
+                               "text": (blocker.alternatives or ("",))[0]}
+        elif blocker.reason == "retired_prerequisite":
+            return "caution", {"kind": "retired_prerequisite", "code": blocker.code}
+        else:
+            return "caution", {"kind": blocker.reason}
+        # The route closest to done: fewest courses the schedule lacks, then fewest
+        # placed too late, the home campus first. Its courses split into the ones
+        # to move earlier and the ones to add, which is what the student acts on.
+        def reading(group):
+            late = {code: placed(code) for code in group if not names(code) & done_names
+                    and placed(code) is not None
+                    and ((placed(code) > index) if coreq else (placed(code) >= index))}
+            absent = [code for code in group if not names(code) & done_names
+                      and placed(code) is None]
+            oxford = sum("_OX" in code for code in group)
+            # "or equivalent transfer credit" is a route, but not one a schedule takes.
+            words = sum(_COURSE_CODE.fullmatch(code) is None for code in group)
+            return (words, len(absent), len(late), oxford, len(group)), late, absent
+        best = min(groups, key=lambda group: reading(group)[0])
+        _rank, late, absent = reading(best)
+        issue = {"kind": f"{kind}_{'missing' if absent else 'too_late'}", "needs": list(best)}
+        if late:
+            issue["too_late"] = late
+        if absent:
+            issue["not_in_schedule"] = absent
+        if len(groups) > 1:
+            issue["other_routes"] = len(groups) - 1
+        return "problem", issue
+
+    checked: list[TermCheck] = []
+    edges: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for index, codes in enumerate(terms, 1):
+        season = seasons[index - 1] if index - 1 < len(seasons) else ""
+        earlier = {code for term in terms[:index - 1] for code in term}
+        this_term = set(codes)
+        results: list[CourseCheck] = []
+        for code in codes:
+            problems: list[dict] = []
+            cautions: list[dict] = []
+            builds: list[tuple[str, int]] = []
+            own = names(code)
+            if own & done_names:
+                problems.append({"kind": "already_completed"})
+            if own & seen:
+                problems.append({"kind": "repeated", "first_term": placed(code)})
+            seen |= own
+            course = courses.get(code)
+            if course is None:
+                results.append(CourseCheck(code, index, (*problems, {"kind": "not_a_course"})))
+                continue
+            if getattr(course, "lifecycle", "current") != "current":
+                results.append(CourseCheck(code, index, (*problems, {"kind": "retired"})))
+                continue
+            known = seasons_offered.get(code)
+            if season in {"Fall", "Spring"} and known and season.casefold() not in known:
+                problems.append({"kind": "not_offered", "season": season,
+                                 "offered_in": sorted(s.title() for s in known)})
+            elif season == "Summer" and known and "summer" not in known:
+                # Fewer summer terms are captured; absence is a caution, not proof.
+                cautions.append({"kind": "not_seen_in_summer",
+                                 "offered_in": sorted(s.title() for s in known)})
+            try:
+                for tree in (course.prerequisites, course.corequisites):
+                    if tree is not None:
+                        _walk(tree)
+                readable = course.parse_status in {"none", "parsed"}
+            except (AttributeError, TypeError, ValueError):
+                readable = False
+            if not readable:
+                cautions.append({"kind": "requirements_unreadable"})
+            else:
+                for tree, coreq in ((course.prerequisites, False), (course.corequisites, True)):
+                    have = (earlier | this_term) - {code} if coreq else earlier
+                    aliases = {alias: mine for mine in have for alias in equivalents.get(mine, ())}
+                    result = _evaluate(tree, code, selected=have, completed=done,
+                                       courses=courses, completed_aliases=completed_aliases,
+                                       selected_aliases=aliases,
+                                       campus_equivalents=equivalents)
+                    for dependency in sorted(result.dependencies):
+                        builds.append((dependency, placed(dependency) or 0))
+                        if not coreq:
+                            edges.append((code, dependency))
+                    if not result.ready:
+                        for blocker in result.blockers:
+                            bucket, issue = order_issue(blocker, index, coreq)
+                            target = problems if bucket == "problem" else cautions
+                            if issue not in target:
+                                target.append(issue)
+                    if tree is not None:
+                        for node in _walk(tree):
+                            if isinstance(node, CourseRef):
+                                hit = names(node.code) & done_names
+                                if hit and all(b[0] not in hit for b in builds):
+                                    builds.append((min(hit & done or hit), 0))
+            results.append(CourseCheck(code, index, tuple(problems), tuple(cautions),
+                                       tuple(dict.fromkeys(builds))))
+        load = sum(float(credit_value.get(code, 3.0)) for code in codes)
+        term_problems: list[dict] = []
+        term_cautions: list[dict] = []
+        if load > max_credits:
+            term_problems.append({"kind": "over_credit_cap", "credits": load, "cap": max_credits})
+        if len(codes) > max_courses:
+            term_problems.append({"kind": "over_course_cap", "courses": len(codes),
+                                  "cap": max_courses})
+        if season not in {"Fall", "Spring", "Summer"}:
+            term_cautions.append({"kind": "offerings_unchecked", "season": season or "unknown"})
+        checked.append(TermCheck(season, load, tuple(results), tuple(term_problems),
+                                 tuple(term_cautions)))
+    return PlanCheck(tuple(checked), tuple(dict.fromkeys(edges)))

@@ -16,6 +16,7 @@ from app.advising.research_repository import (
     read_program,
 )
 from app.advising.sequence import CourseRequirement, SequencePlan, pack_terms, plan_sequence
+from app.advising.term_plan import longest_chain as _longest_chain
 from app.artifacts.advising_summary import label_absent_codes_in
 from app.atlas.display import canonical_code
 from app.atlas.requisites import AllOf, AnyOf, CourseRef, canonical_codes_in
@@ -69,29 +70,6 @@ def _credits_from_record(text: str) -> float:
         return 3.0
     values = [float(value) for value in match.groups() if value]
     return max(values) if values else 3.0
-
-
-def _longest_chain(prerequisites, courses: set[str]) -> list[str]:
-    """The longest run of courses where each is a prerequisite of the next."""
-    needs: dict[str, list[str]] = {}
-    for course, prerequisite in prerequisites:
-        if course in courses and prerequisite in courses:
-            needs.setdefault(course, []).append(prerequisite)
-    best: dict[str, list[str]] = {}
-
-    def chain_to(course: str, seen: frozenset[str]) -> list[str]:
-        if course not in best:
-            longest: list[str] = []
-            for prerequisite in sorted(needs.get(course, ())):
-                if prerequisite not in seen:
-                    found = chain_to(prerequisite, seen | {course})
-                    if len(found) > len(longest):
-                        longest = found
-            best[course] = [*longest, course]
-        return best[course]
-
-    return max((chain_to(course, frozenset()) for course in sorted(courses)),
-               key=len, default=[])
 
 
 def _tree_codes(node) -> list[str]:

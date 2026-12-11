@@ -149,6 +149,27 @@ def cited_support_problems(decision, records, absent_codes) -> list[str]:
     return problems
 
 
+# "Students completing MATH 119 cannot enroll for MATH 111" names a course, but
+# as an exclusion: MATH 111 has no prerequisite.
+_EXCLUSION = re.compile(
+    r"\b(?:cannot|can['\u2019]t|may not|not open|not eligible|no credit|not available)\b",
+    re.IGNORECASE)
+_COREQUISITE_ONLY = re.compile(r"\bco-?requisites?\b", re.IGNORECASE)
+
+
+def _prerequisite_codes(text: str) -> set[str]:
+    """Courses a record states as prerequisites, not the ones it excludes or pairs."""
+    codes: set[str] = set()
+    for sentence in re.split(r"(?<=[.;])\s+|\n", text):
+        stated = (_PREREQUISITE.search(sentence)
+                  and not re.match(r"\s*campus equivalents\b", sentence, re.IGNORECASE))
+        if (stated and not _EXCLUSION.search(sentence)
+                and not (_COREQUISITE_ONLY.search(sentence)
+                         and not re.search(r"\bpre-?req", sentence, re.IGNORECASE))):
+            codes |= set(canonical_codes_in(sentence))
+    return codes
+
+
 def entry_claim_problems(decision, records) -> list[str]:
     """A "start with" claim must cite the course's record, and state its prerequisite first."""
     problems = []
@@ -165,14 +186,16 @@ def entry_claim_problems(decision, records) -> list[str]:
         if not support:
             problems.append(
                 f"entry/starting-point claim names {course} without citing its course record")
-        elif any(_PREREQUISITE.search(record.exact_text) for record in support):
+        else:
             prerequisite_codes = {
-                code for record in support for code in canonical_codes_in(record.exact_text)
+                code for record in support for code in _prerequisite_codes(record.exact_text)
             } - {course}
-            if not prerequisite_codes & set(mentions):
+            if prerequisite_codes and not prerequisite_codes & set(mentions):
+                named = ", ".join(sorted(prerequisite_codes)[:4])
                 problems.append(
                     f"entry/starting-point claim for {course} cites a record listing a prerequisite; "
-                    "state the prerequisite first")
+                    "state the prerequisite first"
+                    + (f" (its record names {named}), in the same block" if named else ""))
     return problems
 
 
@@ -237,4 +260,107 @@ def unread_course_problems(decision, refs, course_recommendations) -> list[str]:
             for b in decision.blocks
         ):
             problems.append(f"read recommended course {code} or disclose its missing record")
+    return problems
+
+
+_PLAN_JARGON = re.compile(r"\bterm[- ]plan\b|\bplan (?:I|we) ran\b|\bthe (?:plan )?check (?:says|shows|I ran)\b"
+                          r"|\b(?:run|ran)\s+a\s+check\b", re.IGNORECASE)
+_YES_NO_OPENING = re.compile(r"^\s*(?:yes|no)\b", re.IGNORECASE)
+_TERM_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+               "ten", "eleven", "twelve")
+
+
+def term_plan_problems(decision, plans) -> list[str]:
+    """A "can I finish in N terms" reply answers from the term plan the server ran.
+
+    The plan is the computed answer: it must be cited, and a plan that does not fit
+    must be reported with the number of terms the courses actually need, so the
+    student hears "five semesters", not only "probably not".
+    """
+    if not plans:
+        return []
+    cited = {eid for block in decision.blocks for eid in block.evidence_ids}
+    plan_ids = {eid for plan in plans
+                for eid in (*plan.get("chain_evidence_ids", ()),
+                            *plan.get("program_line_evidence_ids", ()))}
+    problems = []
+    if plan_ids and not cited & plan_ids:
+        problems.append(
+            "the terms were laid out in executed_term_plans; answer yes or no from fits and "
+            "minimum_terms, give the longest prerequisite chain as the reason, and cite its "
+            "chain_evidence_ids")
+    written = "\n".join(block.text for block in decision.blocks)
+    if _PLAN_JARGON.search(written):
+        problems.append(
+            "do not name the term plan or the check to the student; say the courses laid out "
+            "term by term")
+    latest = plans[-1]
+    first = decision.blocks[0].text if decision.blocks else ""
+    if latest.get("asked") == "how_many" and _YES_NO_OPENING.match(first):
+        problems.append(
+            "the student asked how many semesters; open with the number, not yes or no")
+    elif latest.get("asked") == "fit" and latest.get("fits") is not None:
+        answer = "yes" if latest["fits"] else "no"
+        if not re.match(rf"^\s*{answer}\b", first, re.IGNORECASE):
+            problems.append(
+                f"the courses {'fit' if latest['fits'] else 'do not fit'} in "
+                f"{latest.get('asked_terms')} terms; open the first block with {answer}")
+    needed = latest.get("minimum_terms")
+    if latest.get("fits") is False and needed:
+        number = rf"(?:{needed}|{_TERM_WORDS[needed]})" if needed < len(_TERM_WORDS) else str(needed)
+        if not re.search(rf"\b{number}\b[^.?!]{{0,25}}\b(?:semesters?|terms?)\b", written,
+                         re.IGNORECASE):
+            problems.append(
+                f"the term plan does not fit in {latest.get('asked_terms')} terms and needs "
+                f"{needed}; say that number of semesters in the first block")
+    return problems
+
+
+def plan_check_problems(decision, checks) -> list[str]:
+    """A reply about a schedule the student wrote out answers from its check.
+
+    The check is the computed verdict: a schedule with a course before its
+    prerequisite is not "fine", and one that passed is not "not possible". The
+    reply cites the courses it discusses and names every course the check found
+    a problem with, so the student learns what to move, not only that something
+    is wrong.
+    """
+    if not checks:
+        return []
+    latest = checks[-1]
+    cited = {eid for block in decision.blocks for eid in block.evidence_ids}
+    written = "\n".join(block.text for block in decision.blocks)
+    first = decision.blocks[0].text if decision.blocks else ""
+    problems = []
+    course_ids = set(latest.get("course_evidence_ids", {}).values())
+    if course_ids and not cited & course_ids:
+        problems.append(
+            "the student's schedule was checked course by course in executed_plan_checks; "
+            "cite course_evidence_ids for the courses you discuss")
+    if _PLAN_JARGON.search(written):
+        problems.append(
+            "do not name the check to the student; say what each course needs and where "
+            "the schedule has it")
+    broken = []
+    for term in latest.get("terms", ()):
+        for course in term.get("courses", ()):
+            if course.get("problems"):
+                kinds = ", ".join(p["kind"].replace("_", " ") for p in course["problems"])
+                broken.append((course["code"], f"{course['code']} (term {term['term']}: {kinds})"))
+        for problem in term.get("problems", ()):
+            broken.append((None, f"term {term['term']}: {problem['kind'].replace('_', ' ')}"))
+    if latest.get("schedule_verdict") == "has_problems":
+        if re.match(r"^\s*yes\b", first, re.IGNORECASE):
+            problems.append("the schedule as written has problems; do not open with yes")
+        unnamed = [label for code, label in broken
+                   if code is not None and not re.search(
+                       rf"\b{re.escape(code)}\b", written, re.IGNORECASE)]
+        if unnamed:
+            problems.append(
+                "name each course the schedule places wrong, with what it needs and where it "
+                "can go instead: " + "; ".join(unnamed[:6]))
+    elif _YES_NO_OPENING.match(first) and re.match(r"^\s*no\b", first, re.IGNORECASE):
+        problems.append(
+            "every course in the student's schedule comes after its prerequisites, in a "
+            "season it is offered, inside the load; do not say it fails")
     return problems

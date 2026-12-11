@@ -231,3 +231,26 @@ def program_named_in(text: str, titles: list[str]) -> str | None:
     """The one program a request names, or None when it names none or several."""
     named = programs_named_in(text, titles)
     return named[0] if len(named) == 1 else None
+
+
+_DEGREE_TITLE_WORDS = frozenset({"bs", "ba", "bba", "minor", "major", "co"})
+
+
+def programs_named_by_subject(text: str, titles: list[str]) -> list[str]:
+    """Programs a request names without a degree ("applied math and statistics",
+    "the math major"): every title whose words other than its degree all appear.
+
+    With no degree named, a major is meant unless the request says minor. A title
+    inside a longer matched one is left out, as in `programs_named_in`; both
+    degrees of one subject can remain.
+    """
+    words = _request_words(text)
+    wants_minor = "minor" in words
+    found = []
+    for title in titles:
+        title_words = _title_words(title)
+        core = title_words - _DEGREE_TITLE_WORDS
+        if core and core <= words.keys() and ("minor" in title_words) == wants_minor:
+            found.append((core, title))
+    kept = [(core, title) for core, title in found if not any(core < other for other, _ in found)]
+    return [title for core, title in sorted(kept, key=lambda item: min(words[w] for w in item[0]))]

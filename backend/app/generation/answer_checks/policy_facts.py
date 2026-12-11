@@ -313,18 +313,26 @@ def grading_rule_problems(decision: FinalDecision,
     return []
 
 
-def policy_number_problems(decision: FinalDecision, records: dict) -> list[str]:
+def stated_policy_numbers(text: str | None) -> frozenset[float]:
+    """Credit, hour and GPA numbers the student wrote ("if I take 18 credits")."""
+    return frozenset(float(next(group for group in match.groups() if group))
+                     for match in _POLICY_NUMBER.finditer(text or ""))
+
+
+def policy_number_problems(decision: FinalDecision, records: dict,
+                           stated: frozenset[float] = frozenset()) -> list[str]:
     """A fact or judgment stating a cap, minimum or GPA threshold cites a passage with it.
 
     A model that read the College default and the program rule can give the
     wrong one's number, or none of them ("24 hours" when the rule says 12). Advice
-    carries numbers as often as facts do; only its opinion is beyond checking.
+    carries numbers as often as facts do; only its opinion is beyond checking. A
+    number the student stated ("if I take 18 credits") is theirs to repeat.
     """
     problems = []
     for block in decision.blocks:
         if block.kind not in {"fact", "judgment"}:
             continue
-        support = _numbers_in("\n".join(
+        support = set(stated) | _numbers_in("\n".join(
             records[e].exact_text for e in block.evidence_ids if e in records))
         unsupported = set()
         for clause in re.split(r"[;\n]|(?<=[.!?])\s+", block.text):

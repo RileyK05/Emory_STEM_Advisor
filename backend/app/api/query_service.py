@@ -342,6 +342,10 @@ def _apply_route(session, route, router_config, body, scope, file, replies,
         session.web = web_search
     session.prefetch = [("advisor_search", arguments) for arguments in
                         prefetch_searches(route, session.route_policy, router_config, body.query)]
+    if file is None and (plan := session.term_plan_call(body.query)) is not None:
+        session.prefetch.append(plan)
+    if file is None and (check := session.student_plan_call(body.query)) is not None:
+        session.prefetch.append(check)
     if file is not None:
         pins = {pin.title: pin for pin in scope.programs.values()}
         session.file_turn = file

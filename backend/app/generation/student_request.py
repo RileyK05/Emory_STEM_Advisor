@@ -99,7 +99,20 @@ _CREDIT_CAP_PATTERNS = (
                re.IGNORECASE),
     re.compile(r"\b(?:cap|limit)(?:\s+of)?\s*(\d{1,2})\s*(?:credits?|hours?)\b",
                re.IGNORECASE),
+    # "if I take 18 credits": a term load, so only a full-time number counts.
+    re.compile(r"\b(?:take|taking|carry|carrying|load\s+of)\s+(1[2-9]|2[0-4])\s*"
+               r"(?:credits?|credit\s+hours|hours?)\b", re.IGNORECASE),
 )
+
+_FIRST_SEASON = re.compile(
+    r"\b(?:start|starting|begin|beginning)\s+(?:in\s+|this\s+|next\s+)?(?:the\s+)?"
+    r"(fall|spring)\b", re.IGNORECASE)
+
+
+def requested_first_season(text: str) -> str | None:
+    """The season a student says they start in ("if I start in the spring"), or None."""
+    match = _FIRST_SEASON.search(text or "")
+    return match.group(1).title() if match else None
 
 
 _COURSE_CAP_PATTERNS = (
@@ -156,6 +169,14 @@ def _parse_count(raw: str | None) -> int:
     return _TERM_WORDS.get(word, 0) or (int(word) if word.isdigit() else 0)
 
 
+_FEWER_THAN = re.compile(r"\b(?:less|fewer)\s+than\s+$|\bunder\s+$", re.IGNORECASE)
+
+
+def _fewer(cleaned: str, match: re.Match) -> int:
+    """1 when the count follows "less than"/"under": fewer than 4 semesters is 3 at most."""
+    return int(bool(_FEWER_THAN.search(cleaned[max(0, match.start() - 16):match.start()])))
+
+
 def requested_terms(text: str) -> int | None:
     cleaned = _DEGREE_LABEL_YEARS.sub(" ", text or "")
     rem_terms = _REMAINING_TERMS.search(cleaned)
@@ -172,13 +193,93 @@ def requested_terms(text: str) -> int | None:
     if terms:
         count = _parse_count(terms.group(1))
         if 1 <= count <= 12:
-            return count
+            return max(1, count - _fewer(cleaned, terms))
     years = _YEAR_TERMS.search(cleaned)
     if years:
         count = _parse_count(years.group(1))
         if 1 <= count <= 6:
-            return count * 2
+            return max(1, count * 2 - _fewer(cleaned, years))
     return None
+
+
+_HOW_LONG = re.compile(
+    r"\bhow\s+(?:many|long)\b[^.?!]{0,40}\b(?:semesters?|terms?|years?|take)\b|"
+    r"\bgraduat\w*\s+early\b|\bearly\s+graduation\b", re.IGNORECASE)
+_FIT_CUE = re.compile(
+    r"\b(?:can|could|possible|able|feasible|realistic|doable|enough|fit|manage|on\s+track|"
+    r"early|how)\b", re.IGNORECASE)
+_DONE_CUE = re.compile(
+    r"\b(?:graduat\w*|finish\w*|complet\w*|done|fit|double[- ]major\w*|earn)\b", re.IGNORECASE)
+
+
+def asks_term_fit(text: str) -> bool:
+    """A question about whether a program fits in some number of terms, or how many it takes.
+
+    "Can I graduate in fewer than four semesters with the Data Science BS?" asks for a
+    term-by-term check; "make a four-semester plan" asks for a file and is not this.
+    """
+    text = text or ""
+    if _HOW_LONG.search(text):
+        return True
+    return (requested_terms(text) is not None
+            and bool(_DONE_CUE.search(text) and _FIT_CUE.search(text)))
+
+
+# A term a student names in a schedule they wrote: "Fall 2027:", "spring semester",
+# "semester 3", "2nd term", "next semester". "last fall" is a term already behind them.
+_TERM_MARKER = re.compile(
+    r"\b(?:(?P<season>fall|spring|summer|autumn)(?:\s+(?:semester|term))?"
+    r"(?:\s*(?:of\s+)?'?(?:20)?\d{2}\b)?"
+    r"|(?P<ordinal>first|second|third|fourth|fifth|sixth|seventh|eighth|next|"
+    r"1st|2nd|3rd|4th|5th|6th|7th|8th)\s+(?:semester|term)"
+    r"|(?:semester|term)\s+(?P<number>\d{1,2}))\b",
+    re.IGNORECASE)
+# "Fall: MATH 111", "**Term 1 (Fall):** ...", "Spring with MATH 210 and MATH 221".
+_WRITTEN_LABEL = re.compile(r"[\s)*]*[:\u2013\u2014]|\s+(?:with|take|taking)\b",
+                            re.IGNORECASE)
+_PAST_TERM = re.compile(r"\b(?:last|past|previous|this\s+past)\s+$", re.IGNORECASE)
+_PLAN_CUE = re.compile(
+    r"\b(?:work|works|possible|feasible|ok(?:ay)?|fine|make\s+sense|valid|check|look|"
+    r"good|right|plan(?:ning)?|schedule|will|would|can|could|does|is\s+(?:this|that|it))\b",
+    re.IGNORECASE)
+
+
+def plan_from_text(text: str, *, written: bool = False) -> list[tuple[str | None, list[str]]]:
+    """A schedule the student wrote out, as (season or None, course codes) per term.
+
+    "Fall: CS 170, MATH 111. Spring: CS 171 and MATH 112, does that work?" is two
+    terms. Courses before the first named term, and under a past term ("last fall
+    I took CS 170"), are not part of the plan. Empty unless the message names at
+    least two terms with courses, or one term with two courses and asks about it.
+
+    ``written`` reads a schedule laid out in a reply: only a term label followed by
+    a colon or "with" ("Fall: MATH 111 and DATASCI 150.", "Spring with MATH 210")
+    starts a term, and its courses end at the sentence, so prose that mentions
+    "the spring" is not a schedule.
+    """
+    text = text or ""
+    markers = [m for m in _TERM_MARKER.finditer(text)
+               if not _PAST_TERM.search(text[max(0, m.start() - 16):m.start()])
+               and (not written or _WRITTEN_LABEL.match(text[m.end():]))]
+    past = [m for m in _TERM_MARKER.finditer(text) if m not in markers]
+    terms: list[tuple[str | None, list[str]]] = []
+    for index, marker in enumerate(markers):
+        end = markers[index + 1].start() if index + 1 < len(markers) else len(text)
+        end = min([end, *(m.start() for m in past if m.start() > marker.end())])
+        if written and (stop := re.search(r"\.(?:\s|$)|\n", text[marker.end():end])):
+            end = marker.end() + stop.start()
+        codes = list(dict.fromkeys(normalize_code(code) or code
+                                   for code in canonical_codes_in(text[marker.end():end])))
+        if not codes:
+            continue
+        season = marker.group("season")
+        season = None if season is None else ("Fall" if season.lower() == "autumn"
+                                             else season.title())
+        terms.append((season, codes))
+    if len(terms) >= 2 or (not written and terms and len(terms[0][1]) >= 2
+                           and _PLAN_CUE.search(text)):
+        return terms
+    return []
 
 
 def strict_term_limit(text: str) -> bool:

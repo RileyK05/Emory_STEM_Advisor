@@ -1064,6 +1064,11 @@ def test_a_plan_request_is_not_turned_into_a_checklist_by_the_model_brief(db, co
     ("I have 2 semesters left in my 4-year BS plan.", 16.0, 5, 2),
     ("Minimum 12 credits, max 15 credits a term in 3 terms remaining.", 15.0, 5, 3),
     ("Last semester I took 19 credits; keep me under 15 credits next.", 15.0, 5, None),
+    # "Fewer than four semesters" allows three at most.
+    ("I want to graduate in less than 4 semesters.", 16.0, 5, 3),
+    ("Can I finish the major in under 3 years?", 16.0, 5, 5),
+    ("Can I graduate in 4 semesters if I start in the spring and take 18 credits?",
+     18.0, 5, 4),
 ])
 def test_the_student_term_limits_are_read(text, credits, courses, terms):
     from app.generation.student_request import (
@@ -1075,6 +1080,20 @@ def test_the_student_term_limits_are_read(text, credits, courses, terms):
     assert requested_credit_cap(text) == credits
     assert requested_course_cap(text) == courses
     assert requested_terms(text) == terms
+
+
+@pytest.mark.parametrize(("text", "asks"), [
+    ("Is it possible for me to graduate in less than 4 semesters with a BS in Data Science?", True),
+    ("Can I finish the CS minor in 2 semesters?", True),
+    ("How many semesters will the math major take me?", True),
+    # A file of a given length is a request for a plan, not a question about fit.
+    ("make a 4-semester plan for the CS BS", False),
+    ("What do I need to take before CS 253?", False),
+])
+def test_a_question_about_finishing_in_some_terms_is_recognized(text, asks):
+    from app.generation.student_request import asks_term_fit
+
+    assert asks_term_fit(text) is asks
 
 
 @pytest.mark.parametrize(("text", "strict"), [
@@ -1102,9 +1121,9 @@ def test_a_term_count_is_a_hard_limit_only_when_the_student_has_no_more(text, st
     ((), set(), []),
 ])
 def test_the_longest_prerequisite_chain_explains_extra_terms(prerequisites, courses, chain):
-    from app.generation.pipeline.plans import _longest_chain
+    from app.advising.term_plan import longest_chain
 
-    assert _longest_chain(prerequisites, courses) == chain
+    assert longest_chain(prerequisites, courses) == chain
 
 
 @pytest.mark.parametrize(("text", "completed"), [
@@ -1492,3 +1511,38 @@ def test_the_course_check_reads_each_piece_and_names_its_section(rows, known, fl
         section_texts={"s1": " ".join(cell for row in rows for cell in row)})
     assert {finding.message.split(" is not")[0]: finding.section_id
             for finding in findings if finding.check == "K4"} == flagged
+
+
+@pytest.mark.parametrize(("text", "terms"), [
+    (("I took DATASCI 110. Fall: MATH 111, DATASCI 210. Spring: MATH 210 and DATASCI 220. "
+      "Does that work?"), [("Fall", ["MATH 111", "DATASCI 210"]),
+                         ("Spring", ["MATH 210", "DATASCI 220"])]),
+    ("Semester 1: CS 170, MATH 111; semester 2: CS 171, MATH 112",
+     [(None, ["CS 170", "MATH 111"]), (None, ["CS 171", "MATH 112"])]),
+    # A past term is what they took, not the plan.
+    ("Last fall I took CS 170. Next semester I plan to take CS 171 and MATH 221, is that ok?",
+     [(None, ["CS 171", "MATH 221"])]),
+    ("Should I take CS 171 in fall or spring?", []),
+])
+def test_a_schedule_the_student_wrote_is_read_term_by_term(text, terms):
+    from app.generation.student_request import plan_from_text
+
+    assert plan_from_text(text) == terms
+
+
+@pytest.mark.parametrize(("reply", "terms"), [
+    # A reply's schedule is labeled terms; prose about "the spring" is not one.
+    ("MATH 210 is in the spring, so DATASCI 210 can't go in the fall. It needs MATH 221.", []),
+    (("A workable order is Fall: MATH 111 and DATASCI 150. Spring: MATH 210. Then the next "
+      "Fall: DATASCI 210. This puts every prerequisite first."),
+     [("Fall", ["MATH 111", "DATASCI 150"]), ("Spring", ["MATH 210"]),
+      ("Fall", ["DATASCI 210"])]),
+    ("- **Term 1 (Fall):** MATH 111, CS 170\n- **Term 2 (Spring):** MATH 112",
+     [("Fall", ["MATH 111", "CS 170"]), ("Spring", ["MATH 112"])]),
+    ("Fall with MATH 111 and DATASCI 150. Then spring with MATH 210.",
+     [("Fall", ["MATH 111", "DATASCI 150"]), ("Spring", ["MATH 210"])]),
+])
+def test_a_schedule_a_reply_lays_out_is_read_for_checking(reply, terms):
+    from app.generation.student_request import plan_from_text
+
+    assert plan_from_text(reply, written=True) == terms

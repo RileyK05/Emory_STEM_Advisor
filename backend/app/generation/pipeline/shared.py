@@ -16,6 +16,7 @@ from app.advising.research_repository import (
     read_program,
 )
 from app.advising.research_store import ResearchStore
+from app.advising.term_plan import CREDITS_IN_RECORD, stated_credits
 from app.artifacts.models import (
     DocumentBlock,
     DocumentSpec,
@@ -234,15 +235,8 @@ _PROGRAM_KIND_ASKED = re.compile(r"\b(minor|major|b\.?a\.?|b\.?s\.?|bba|bachelor
                                  re.IGNORECASE)
 
 
-_CREDITS_IN_RECORD = re.compile(
-    r"Credits:\s*(\d+(?:\.\d+)?)(?:\s*-\s*(\d+(?:\.\d+)?))?", re.IGNORECASE)
-
-
-def _stated_credits(text: str) -> float | None:
-    """The credit hours a course record states, or None when it states none."""
-    match = _CREDITS_IN_RECORD.search(text or "")
-    values = [float(value) for value in match.groups() if value] if match else []
-    return max(values) if values else None
+_CREDITS_IN_RECORD = CREDITS_IN_RECORD
+_stated_credits = stated_credits
 
 
 _NON_REQUIRED_SECTION = re.compile(

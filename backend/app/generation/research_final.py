@@ -25,7 +25,9 @@ from app.generation.answer_checks.course_claims import (
     entry_claim_problems,
     established_codes,
     identity_problems,
+    plan_check_problems,
     recommendation_problems,
+    term_plan_problems,
     unread_course_problems,
 )
 from app.generation.answer_checks.file_claims import (
@@ -38,6 +40,7 @@ from app.generation.answer_checks.policy_facts import (
     grading_rule_problems,
     policy_number_problems,
     retired_course_problems,
+    stated_policy_numbers,
     web_support_problems,
 )
 from app.generation.answer_checks.safety import (
@@ -46,7 +49,7 @@ from app.generation.answer_checks.safety import (
 from app.llm.base import Usage
 from app.retrieval.types import CitedChunk
 
-RESEARCH_PROMPT_VERSION = "research-68"
+RESEARCH_PROMPT_VERSION = "research-70"
 RESEARCH_RENDER_VERSION = "research-1"
 _MARKER = re.compile(r"\[\s*(?:e\d+|\d+(?:\s*[,;-]\s*\d+)*)\s*\]", re.IGNORECASE)
 
@@ -203,7 +206,10 @@ def validate_final(decision: FinalDecision, state: ResearchState | None,
                    instructions: str | None = None,
                    absent_codes: frozenset[str] = frozenset(),
                    artifact_expected: bool = False,
-                   grading_rules: Sequence[tuple[str, str, str]] = ()) -> None:
+                   grading_rules: Sequence[tuple[str, str, str]] = (),
+                   term_plans: Sequence[dict] = (),
+                   plan_checks: Sequence[dict] = (),
+                   question: str | None = None) -> None:
     candidates = {c.id: c for c in state.candidates} if state else {}
     records = {e.evidence_id: e for e in evidence}
     problems = (validate_decision_limits(decision) + validate_fact_support(decision)
@@ -235,13 +241,15 @@ def validate_final(decision: FinalDecision, state: ResearchState | None,
     established |= absent_codes
     problems += identity_problems(decision, established)
     problems += cited_support_problems(decision, records, absent_codes)
-    problems.extend(policy_number_problems(decision, records))
+    problems.extend(policy_number_problems(decision, records, stated_policy_numbers(question)))
     problems += web_support_problems(decision, records)
     problems += entry_claim_problems(decision, records)
     course_recommendations = advised_courses(decision, records)
     problems += recommendation_problems(decision, candidates, refs, course_recommendations)
     problems += unread_course_problems(decision, refs, course_recommendations)
     problems += preparation_problems(decision, checks, supplied)
+    problems += term_plan_problems(decision, term_plans)
+    problems += plan_check_problems(decision, plan_checks)
     problems += revision_problems(decision, artifact_references)
     problems += retired_course_problems(decision, course_recommendations, retired_courses)
     if problems:

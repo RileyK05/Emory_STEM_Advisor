@@ -1927,6 +1927,99 @@ match is never a claim that a requirement is met; that wording rests on the tool
 contract and the system prompt, with no final-answer validator behind it.
 Neither path is a whole-degree or semester-completion claim.
 
+### Term plans: "can I finish in N semesters?"
+
+`advisor_plan_terms` answers timing questions ("can I graduate in fewer than four
+semesters?", "how many semesters will the CS BS take?") from code, not from a
+model's arithmetic. `advising/term_plan.py` reads the program's raw lines:
+
+- one course per choice, preferring the student's own ("MATH 111 or MATH 115");
+  "or" partners in a counted list are one choice ("(101), or FIN 201");
+- lettered requirements in one sentence ("A. Two Introductory Courses ... B. One
+  Intermediate Course ...") as one line per letter, each with its own count;
+- one track when a program lists tracks side by side (sections sharing half
+  their courses): the one the student names, else the first. A section for some
+  students only ("Students who earn credit through AP ...") is skipped;
+- a plain comma list as required; a list that calls itself a menu ("from",
+  "such as", "including") with no count is not;
+- asides (notes, "will not count", "may be counted", "it is recommended") are
+  not requirements, unless the parser gave the line a course count;
+- a line that asks for courses by subject and level ("Three 400-level CS
+  courses") becomes a slot filled with the current courses of that kind the
+  graph reaches soonest. That is the best case, the right test for "can I
+  finish by"; topics, research, honors, internship and graduate courses never
+  fill one, and labs fill only lab slots. A slot with no subject ("six to nine
+  track courses") stays a counted placeholder with no prerequisites.
+
+The session adds the prerequisites the graph says are still missing (the first
+route the requisite lists, Atlanta before Oxford), orders everything with
+`plan_sequence` and packs it with `pack_terms` (fall and spring, starting from the
+next term or the season the student says they start, default 16 credits and 5
+courses, or the load they state). Among ready courses the packer takes the one with
+the longest chain still waiting on it first, so a prerequisite-free elective never
+pushes the chain back a term. Offered seasons are a preference.
+A course whose requirements cannot be read is still scheduled, with no known
+prerequisites, and reported as `order_unverified`; a grade threshold is assumed
+met and reported. A reported lecture counts its paired lab as done
+(`assumed_labs_done`). The result gives `fits`, `minimum_terms`, the terms, the
+longest prerequisite chain with its course records as evidence, and what each
+first-term course builds on. It covers only the programs' courses: not general
+education, the College's total hours, AP or transfer credit, or summer terms.
+
+A question that asks this and names a program gets the plan as a prefetched
+call before round one (`ResearchSession.term_plan_call`), so the model starts
+from the laid-out terms. A program named without a degree is read as a major
+(`naming.programs_named_by_subject`; the BS where both exist). If the model reads
+a program for such a question and no plan has run, the server runs one
+(`ensure_term_plan`). `answer_checks.course_claims.term_plan_problems` then
+requires the reply to cite the plan's records and, when it does not fit, to say
+how many semesters it needs.
+
+### Schedule checks: the model's planning workspace
+
+`advisor_check_plan` is the other half of the term planner: the planner builds a
+schedule, the check tests one that is written out. The model writes terms as
+lists of course codes (the student's own schedule, or a term plan's terms with a
+change: another first term, a heavier load, an added minor), and
+`sequence.check_terms` returns every course's verdict from the parsed graph:
+
+- **ok**, with `builds_on`: each prerequisite it uses and where the schedule has
+  it ("MATH 210 (term 2)", "DATASCI 110 (completed)"), so the chain is visible;
+- **problems**: a prerequisite in the same or a later term (`too_late`) or not in
+  the schedule (`not_in_schedule`), reported on the route closest to done
+  (fewest courses missing, home campus first, never a route that is only words
+  like "equivalent transfer credit"); a corequisite after its course; a season the
+  checked terms never offered it; a term over the credit or course cap; a course
+  completed or repeated; a code that is no course or is retired;
+- **cautions**, what cannot be confirmed: unreadable requirements, a condition,
+  a summer course not seen in a captured summer.
+
+With program handles, `term_plan.requirement_coverage` reads the lines exactly as
+the planner does (preferring the schedule's own pick in each choice) and reports
+which lines the schedule covers, which are missing, and which name no course and
+so stay unchecked. The model can revise and check again; the prompt forbids
+presenting a term-by-term schedule that no check or plan produced.
+
+The sandbox does not run model-written code, and this is why: a script the model
+wrote would encode its own reading of the prerequisites, which the hard rule
+forbids, and its result could not be cited. The check is that script, written
+once in code, so every verdict is the graph's and cites the course record.
+
+A schedule the student writes in the question ("Fall: MATH 111, DATASCI 210.
+Spring: ...", "semester 1: ...") is read by `student_request.plan_from_text` and
+checked before round one (`ResearchSession.student_plan_call`), so the reply starts
+from each course's verdict. `answer_checks.course_claims.plan_check_problems` then
+holds the reply to that check: no "yes" over problems and no "no" over a schedule
+that passed, and every course placed wrong is named.
+
+The model does not always call the check before it writes a schedule, so the
+server checks at finish too (`ResearchSession._verify_written_schedules`): every
+schedule a reply lays out with term labels ("Fall: ...", "Spring with ...",
+`plan_from_text(..., written=True)`) is checked, minus any terms that quote the
+student's own schedule or a term plan's layout. A schedule that breaks refuses
+the reply with each course's problem; one that passes stands. So no
+term-by-term schedule reaches a student without passing the graph.
+
 ### Comparisons
 
 A comparison is a bounded, evidence-linked result, not a degree audit and not a

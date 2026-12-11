@@ -395,23 +395,27 @@ def test_a_grading_answer_must_cite_the_program_rule(text):
                            grading_rules=(("ECONOMICS (MINOR)", minor_rule, "e1"),))
 
 
-@pytest.mark.parametrize("text, rejected", [
-    ("The AP credit cap is 24 hours.", True),
-    ("The AP credit cap is 12 hours.", False),
-    ("The minor needs twenty-four credit hours.", True),
-    ("The minor needs twelve credit hours.", False),
-    ("You need twenty-four hours of AP credit.", True),
-    ("You need twelve hours of AP credit.", False),
-    ("Declaring needs a GPA above 3.0.", True),
-    ("Declaring needs a 3.5 GPA.", False),
-    ("Declaring needs a 10.5 GPA.", True),
-    ("AP credit applies toward the degree.", False),
-    ("The cited rule does not establish a 16 hour limit for transfer credit.", False),
+@pytest.mark.parametrize("text, rejected, question", [
+    ("The AP credit cap is 24 hours.", True, None),
+    ("The AP credit cap is 12 hours.", False, None),
+    ("The minor needs twenty-four credit hours.", True, None),
+    ("The minor needs twelve credit hours.", False, None),
+    ("You need twenty-four hours of AP credit.", True, None),
+    ("You need twelve hours of AP credit.", False, None),
+    ("Declaring needs a GPA above 3.0.", True, None),
+    ("Declaring needs a 3.5 GPA.", False, None),
+    ("Declaring needs a 10.5 GPA.", True, None),
+    ("AP credit applies toward the degree.", False, None),
+    ("The cited rule does not establish a 16 hour limit for transfer credit.", False, None),
+    # A number the student stated is theirs to repeat; one they did not is not.
+    ("At 18 credits a term the courses fit in four semesters.", False,
+     "Can I finish in 4 semesters if I take 18 credits?"),
+    ("At 18 credits a term the courses fit in four semesters.", True, "Can I finish in 4?"),
 ])
 # Advice states numbers too ("take it once you have 12 hours"), so a judgment
 # faces the same check; only its opinion is beyond verification.
 @pytest.mark.parametrize("kind", ["fact", "judgment"])
-def test_a_policy_number_comes_from_the_cited_passage(text, rejected, kind):
+def test_a_policy_number_comes_from_the_cited_passage(text, rejected, question, kind):
     from uuid import uuid4
 
     from app.advising.research_types import EvidenceRecord
@@ -426,7 +430,7 @@ def test_a_policy_number_comes_from_the_cited_passage(text, rejected, kind):
         DecisionBlock(kind=kind, text=text, evidence_ids=("e1",)),))
 
     def finish():
-        validate_final(decision, None, [record], {"e1"}, {})
+        validate_final(decision, None, [record], {"e1"}, {}, question=question)
 
     if rejected:
         with pytest.raises(DecisionRejected, match="do not contain that number"):
@@ -582,6 +586,10 @@ def test_entry_point_claims_need_a_read_course_without_prerequisites():
         record("e2", "ECON 112. Prerequisite: ECON 101.", ("ECON 112",)),
         record("e3", "CS 453. Prerequisite: CS 350.", ("CS 453",)),
         record("e4", "ECON 112 is required.", ("h_prog",)),
+        # An exclusion and a campus equivalent name courses that are not prerequisites.
+        record("e5", ("MATH 111: Calculus I\n\nCampus equivalents: MATH_OX 111\n\nRequisites: "
+                      "Students completing MATH 119 or equivalent cannot enroll for MATH 111."),
+               ("MATH 111",)),
     ]
 
     def decision(text, evidence_id):
@@ -595,12 +603,13 @@ def test_entry_point_claims_need_a_read_course_without_prerequisites():
     validate_final(decision("ECON 112 is the starting point after ECON 101.", "e2"),
                    None, records, {"e2"}, {})
     validate_final(decision("ECON 101 is the entry point.", "e1"), None, records, {"e1"}, {})
+    validate_final(decision("Start with MATH 111 in the fall.", "e5"), None, records, {"e5"}, {})
     validate_final(decision("CS 453 is a later-stage step rather than an entry point.", "e3"),
                    None, records, {"e3"}, {})
 
 
 # The system prompt counts toward the bound; these fixture budgets track its size.
-@pytest.mark.parametrize("prompt_bytes,workspace_loaded", [(19400, False), (20400, False), (53400, True)])
+@pytest.mark.parametrize("prompt_bytes,workspace_loaded", [(21800, False), (22800, False), (58000, True)])
 @pytest.mark.parametrize("scope_status,edition,notice", [
     ("historical", "2025-26", "historical_source"),
     ("unknown", None, "edition_not_recorded"),
@@ -949,7 +958,7 @@ def test_finish_request_retains_declared_candidate_program_evidence(support):
                               program_handles=("h_a",)),))
     session = SimpleNamespace(
         settings=replace(load_settings(), research_max_prompt_bytes=(
-            24100 if support == "preparation" else 17200 if support == "oversized_preparation" else 20100)),
+            26500 if support == "preparation" else 19600 if support == "oversized_preparation" else 22500)),
         store=SimpleNamespace(evidence=lambda _run: records), run=SimpleNamespace(run_id=uuid4()),
         active=[r.evidence_id for r in records], state=state, entity_evidence={"h_a": {"e20"}},
         scope=SimpleNamespace(sources={}, programs={}),

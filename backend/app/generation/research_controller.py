@@ -38,7 +38,9 @@ from app.generation.research_tools import (
 from app.generation.student_request import (
     asked_file_kind,
     asks_for_sheet_or_page,
+    asks_term_fit,
     code_built_template,
+    plan_from_text,
 )
 from app.generation.voice import (
     VOICE_BASE,
@@ -161,6 +163,9 @@ PROGRAMS AND COURSES
 READINESS AND LIMITS
 - Readiness claims require advisor_check_preparation; preparation_claims must link executed check IDs to the same student-asserted courses.
 - Dependency stages are not a semester or graduation plan or verified eligibility.
+- Whether a program fits in N semesters, how long it takes, or finishing early is answered from a term plan, never from arithmetic of your own: executed_term_plans when the server ran one, otherwise advisor_plan_terms with the program handle(s), the courses the student said they finished, and N ("fewer than four" is 3). Pass extra_codes for lines that name no course once you have read fitting courses, and track for a named concentration.
+- From a term plan (outcome=information): the first block says yes or no from fits, with minimum_terms (when asked is how_many, just minimum_terms, no yes or no), and gives the longest prerequisite chain as the reason, naming each course in order and citing chain_evidence_ids. Then name the first term's courses as the next step, each with what it builds on from first_term_needs in the same block; example_electives are one way to fill an elective line, so say "an elective such as". The load is an assumption block ("at up to 16 credits a term"), never a fact. Never write "term plan" or "the plan" to the student; say the courses laid out term by term. In one short sentence, say what it leaves out: general education and the College's total hours to graduate (read Degree Requirements for the number), AP or transfer credit, and summer terms. slot_examples only show timing: call them examples, never requirements. Mention order_unverified and assumed_labs_done when present.
+- To test a schedule (the student's own, or a variation: another first term, a heavier load, an added minor), write it out term by term and call advisor_check_plan; executed_plan_checks holds the result, and the server already checked a schedule the student wrote. Each course is ok, with builds_on (what it needs and where the schedule has it), or lists problems: a prerequisite too late or missing (move it after, or add one of the options), not offered that season, a term over the load, a repeat. Answer a student's schedule from its check: yes or no first, then each problem course with what it needs and where it can go; cite course_evidence_ids. Before you present a changed schedule, fix it and check again until schedule_verdict is not has_problems; never present a term-by-term schedule that no check or term plan produced. What a change would do (another load, start or minor) is a new plan or check with that change, never your estimate.
 - For what is left in a program, read all of it, then run advisor_audit_program on their reported courses. If reviewed_rules is false, say which lines name them and which do not, and that this is no official audit.
 - Do not invent fit scores, job probabilities or skills, course coverage, or a universal best major.
 - Career statistics need source dates and geography; disclose missing career evidence.
@@ -796,6 +801,42 @@ def _with_retry_allowance(request, truncations, settings):
                    max_output_tokens=min(ceiling, request.max_output_tokens * 2 ** truncations))
 
 
+_TERM_PLAN_KEYS = (
+    "check_id", "programs", "tracks", "asked", "asked_terms", "fits", "conclusion", "minimum_terms",
+    "load", "terms", "first_term_needs", "longest_prerequisite_chain", "chain_evidence_ids",
+    "program_line_evidence_ids", "completed_codes", "assumed_labs_done", "slot_examples",
+    "unnamed_slots", "order_unverified", "assumed_grade_requirements_met", "scope")
+
+
+def _term_plan_summary(plan: dict) -> dict:
+    """A term plan as the model reads it every round: the result, not the bookkeeping.
+
+    A "how many semesters" plan is packed into a generous default; that number is
+    the planner's, not the student's, so the model does not see it.
+    """
+    hidden = {"asked_terms", "fits", "conclusion"} if plan.get("asked") == "how_many" else set()
+    return {key: plan[key] for key in _TERM_PLAN_KEYS
+            if key not in hidden and plan.get(key) not in (None, [], {})}
+
+
+_PLAN_CHECK_KEYS = (
+    "check_id", "origin", "schedule_verdict", "problem_count", "caution_count",
+    "program_verdict", "programs", "load", "terms", "longest_prerequisite_chain",
+    "chain_evidence_ids", "course_evidence_ids", "program_line_evidence_ids", "completed_codes",
+    "assumed_labs_done", "assumed_grade_requirements_met", "scope")
+
+
+def _plan_check_summary(check: dict) -> dict:
+    """A schedule check as the model reads it: every course's verdict, no bookkeeping."""
+    return {key: check[key] for key in _PLAN_CHECK_KEYS
+            if check.get(key) not in (None, [], {})}
+
+
+def _plans_asked(question: str | None) -> bool:
+    """Whether the question asks about a timeline or a schedule the student wrote."""
+    return asks_term_fit(question or "") or bool(plan_from_text(question or ""))
+
+
 def _situation_notes(session, question) -> dict:
     """Notes for this question's situation, each present only when it applies.
 
@@ -874,13 +915,16 @@ def _round_tools(session, registry, question, *, finishing, state_required, prog
         allowed = {"advisor_update_research", "advisor_finish", *web}
         if _requests_preparation(question):
             allowed.add("advisor_check_preparation")
+        if _plans_asked(question):
+            allowed |= {"advisor_plan_terms", "advisor_check_plan"}
         tools = tuple(t for t in tools if t.name in allowed)
     elif program_required:
         tools = tuple(t for t in tools if t.name in {"advisor_read_program", "advisor_finish"})
     elif read_required:
         tools = tuple(t for t in tools if t.name in {
             "advisor_read_program", "advisor_read_document", "advisor_read_courses", "advisor_recall",
-            "advisor_read_conversation", "advisor_finish", *web})
+            "advisor_read_conversation", "advisor_finish", *web,
+            *(("advisor_plan_terms", "advisor_check_plan") if _plans_asked(question) else ())})
     if policy_required:
         pending = getattr(session, "pending_policy_reads", ())
         tools = tuple(t for t in tools if t.name in {"advisor_read_document", "advisor_finish"})
@@ -1066,6 +1110,8 @@ class ResearchController:
             check_cancelled()
             verify_sources(session.conn, session.scope, session.scope.sources)
             session.conn.commit()
+            if hasattr(session, "ensure_term_plan"):
+                session.ensure_term_plan(question)
             status = operation.controller.get(session.conn, operation.operation_id)
             session.conn.commit()
             if session.rejected_decision is not None and (
@@ -1401,6 +1447,10 @@ class ResearchController:
                     "complete", "conclusion", "evidence_ids", "unexplored_codes",
                     "enrollment_eligibility_verified", "scope")}
                     for check in session.checks.values()],
+                **({"executed_term_plans": [_term_plan_summary(plan) for plan in plans]}
+                   if (plans := list(getattr(session, "term_plans", {}).values())[-2:]) else {}),
+                **({"executed_plan_checks": [_plan_check_summary(check) for check in checks]}
+                   if (checks := list(getattr(session, "plan_checks", {}).values())[-3:]) else {}),
                 **_situation_notes(session, question),
                 "omitted_evidence_ids": [],
                 "remaining_limits": session.remaining_limits,
@@ -1485,6 +1535,17 @@ class ResearchController:
         def required_evidence():
             needed = candidate_support | {eid for check in base["executed_preparation_checks"]
                                         for eid in check["evidence_ids"]}
+            needed |= {eid for plan in base.get("executed_term_plans", ())
+                       for eid in (*plan["chain_evidence_ids"],
+                                   *plan["program_line_evidence_ids"][:4])}
+            for check in base.get("executed_plan_checks", ()):
+                broken = {course["code"] for term in check["terms"] for course in term["courses"]
+                          if course.get("problems")}
+                courses = check.get("course_evidence_ids", {})
+                needed |= {*check.get("chain_evidence_ids", ()),
+                           *(courses[code] for code in broken if code in courses)}
+                if check.get("origin") == "student":
+                    needed |= set(list(courses.values())[:8])
             return [records[e] for e in active if e in needed and e in records]
         preferred = required_evidence() if finishing else []
         if not preferred:

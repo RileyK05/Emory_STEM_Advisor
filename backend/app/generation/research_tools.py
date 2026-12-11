@@ -1,14 +1,18 @@
 """Progressive, scoped advising reads. Discovery never issues citations."""
 
 import json
+import logging
 import re
 import tomllib
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
+from dataclasses import field as dataclass_field
+from datetime import datetime
 from functools import lru_cache
 from itertools import zip_longest
 from pathlib import Path
 from typing import Annotated, Any, Literal, get_args
 from uuid import uuid5
+from zoneinfo import ZoneInfo
 
 from pydantic import AfterValidator, Field, ValidationError, field_validator, model_validator
 
@@ -41,7 +45,18 @@ from app.advising.research_types import (
     ResearchState,
 )
 from app.advising.research_workspace import ConversationWorkspace
-from app.advising.sequence import CourseRequirement, plan_sequence
+from app.advising.sequence import GRADE_CONDITION, CourseRequirement, check_terms, plan_sequence
+from app.advising.term_plan import (
+    MAX_PLAN_TERMS,
+    PlanLine,
+    fit_terms,
+    longest_chain,
+    program_picks,
+    requirement_coverage,
+    slot_candidates,
+    slot_label,
+    stated_credits,
+)
 from app.atlas.authority import MIN_OFFERING_TERMS, term_order
 from app.atlas.designations import caveat_sentence, course_designation
 from app.atlas.equivalence import is_oxford
@@ -64,8 +79,19 @@ from app.generation.research_final import (
     with_follow_ups,
     with_support_text,
 )
-from app.generation.student_request import completed_codes_written, names_other_school
+from app.generation.student_request import (
+    asks_term_fit,
+    completed_codes_written,
+    completed_from_text,
+    names_other_school,
+    plan_from_text,
+    requested_course_cap,
+    requested_credit_cap,
+    requested_first_season,
+    requested_terms,
+)
 from app.llm.base import ProviderError
+from app.programs.naming import programs_named_by_subject, programs_named_in
 from app.programs.rules import RuleValidationError
 from app.retrieval.retrieve import retrieve
 from app.retrieval.seams.keyword import expand_program_names
@@ -85,7 +111,9 @@ from app.tools.registry import (
 )
 from app.util.digest import json_digest
 
-RESEARCH_TOOLS_VERSION = "32"
+RESEARCH_TOOLS_VERSION = "34"
+
+logger = logging.getLogger(__name__)
 
 
 def _course_code(value: str) -> str:
@@ -207,6 +235,48 @@ class PreparationInput(ToolInputModel):
 class AuditInput(ToolInputModel):
     handle: str = Field(min_length=1, max_length=128)
     completed_codes: list[CourseCode] = Field(max_length=60)
+
+
+class TermPlanInput(ToolInputModel):
+    handles: list[str] = Field(min_length=1, max_length=3, description=(
+        "Program handles: the major, plus any second major or minor the student named."))
+    completed_codes: list[CourseCode] = Field(default_factory=list, max_length=60, description=(
+        "Only courses the student said they finished; [] when they named none."))
+    extra_codes: list[CourseCode] = Field(default_factory=list, max_length=20, description=(
+        "Courses you picked, from records you read, for program lines that name no course "
+        "(advanced electives, a concentration or substantive field). Empty counts those lines "
+        "as unnamed slots."))
+    terms: int = Field(ge=1, le=MAX_PLAN_TERMS, description=(
+        "Fall and spring terms to test: 3 for 'fewer than four semesters', 8 for 'four years'."))
+    max_credits: float | None = Field(default=None, ge=6, le=24, description=(
+        "Credit cap per term when the student gave one; default 16."))
+    max_courses: int | None = Field(default=None, ge=1, le=8, description=(
+        "Course cap per term when the student gave one; default 5."))
+    track: str | None = Field(default=None, max_length=200, description=(
+        "For a program that lists tracks side by side, the section name of the one to plan; "
+        "default: the one the student named, else the first."))
+
+
+class PlannedTerm(ToolInputModel):
+    season: Literal["Fall", "Spring", "Summer"] | None = Field(default=None, description=(
+        "Default: alternating fall and spring from the next term."))
+    courses: list[CourseCode] = Field(max_length=8)
+
+
+class PlanCheckInput(ToolInputModel):
+    terms: list[PlannedTerm] = Field(min_length=1, max_length=MAX_PLAN_TERMS, description=(
+        "The schedule to test, term by term in order: the student's own, or one you wrote "
+        "(a term plan's terms with your changes)."))
+    completed_codes: list[CourseCode] = Field(default_factory=list, max_length=60, description=(
+        "Only courses the student said they finished; [] when they named none."))
+    handles: list[str] = Field(default_factory=list, max_length=3, description=(
+        "Program handles to check the schedule covers; [] checks order and load only."))
+    max_credits: float | None = Field(default=None, ge=6, le=24, description=(
+        "Credit cap per term when the student gave one; default 16."))
+    max_courses: int | None = Field(default=None, ge=1, le=8, description=(
+        "Course cap per term when the student gave one; default 5."))
+    track: str | None = Field(default=None, max_length=200, description=(
+        "For a program that lists tracks side by side, the section name to check against."))
 
 
 class SuggestInput(ToolInputModel):
@@ -747,6 +817,16 @@ def group_courses(conn, *, collection_id, codes) -> dict:
     return {"groups": groups, "ungrouped": [code for code in normalized if code not in grouped]}
 
 
+@dataclass
+class _CourseBook:
+    """Course records and requirements read for one plan or plan check."""
+
+    courses: dict = dataclass_field(default_factory=dict)
+    records: dict = dataclass_field(default_factory=dict)
+    credits: dict = dataclass_field(default_factory=dict)
+    assumed_grades: list = dataclass_field(default_factory=list)
+
+
 class ResearchSession:
     def __init__(self, conn, scope, store, run, *, settings, config, embedder,
                  artifact_references=()):
@@ -797,6 +877,9 @@ class ResearchSession:
         self.strip_contacts = False
         self.checks: dict[str, dict] = {}
         self.unavailable_preparation_check_ids: set[str] = set()
+        # Term plans the server ran this turn, by check id.
+        self.term_plans: dict[str, dict] = {}
+        self.plan_checks: dict[str, dict] = {}
         self.grading_rules: list[tuple[str, str, str]] = []
         self.entity_evidence: dict[str, set[str]] = {}
         self.active: list[str] = []
@@ -1713,6 +1796,510 @@ class ResearchSession:
             limitations=[("Uses the student's report, not a transcript: grades, credit hours and "
                           "transfer rules are unverified.")])
 
+    def plan_terms(self, value, _scope):
+        unstated = self._unstated_completed(value.completed_codes)
+        if unstated:
+            raise InvalidResearchRecord([(
+                "completed_codes may hold only courses the student said they completed; they "
+                f"did not name {', '.join(unstated)}")])
+        result = self._term_plan(value.handles, value.completed_codes, value.extra_codes,
+                                 value.terms, value.max_credits, value.max_courses, value.track)
+        return ResearchResult(data=result)
+
+    def _term_plan(self, handles, completed_codes, extra_codes, terms, max_credits=None,
+                   max_courses=None, track=None) -> dict:
+        """Lay the programs' courses into fall and spring terms, from the parsed graph only.
+
+        The program lines pick the courses (one per choice, one track), the prerequisite
+        graph adds what they need first, `plan_sequence` orders them and `fit_terms`
+        packs them under the load. A slot that names a subject and level takes the real
+        courses of that kind the graph reaches soonest; other slots are counted.
+        """
+        equivalents = self._equivalents()
+        retired = self._retired_course_codes()
+        known = self._known_course_codes()
+        def current(code):
+            return code in known and code not in retired
+        completed = list(dict.fromkeys(normalize_code(c) or c for c in completed_codes))
+        # "I took CHEM 150" almost always means its lab too; the reply states the assumption.
+        assumed_labs = [f"{code}L" for code in completed
+                        if f"{code}L" in known and f"{code}L" not in completed]
+        completed.extend(assumed_labs)
+        done = set(completed) | {o for code in completed for o in equivalents.get(code, ())}
+        extra = list(dict.fromkeys(normalize_code(c) or c for c in extra_codes))
+        unknown = [code for code in extra if not current(code)]
+        if unknown:
+            raise InvalidResearchRecord([(
+                "extra_codes must be current courses: " + ", ".join(unknown))])
+        picked: list[str] = []
+        slots = []
+        programs, tracks = [], []
+        line_chunks: dict = {}
+        for handle in dict.fromkeys(handles):
+            read = read_program(self.conn, self.scope, self.resolve(handle, "program"))
+            self.conn.commit()
+            lines = [PlanLine(i.position, i.section, i.line.text, i.choose,
+                              tuple(i.mentioned_course_codes)) for i in read.items]
+            picks = program_picks(lines, current, [*completed, *extra], track=track,
+                                  track_text=self.question or "")
+            picked.extend(code for code in picks.codes if code not in picked)
+            slots.extend(picks.slots)
+            programs.append(read.pin.title)
+            if picks.track:
+                tracks.append({"program": read.pin.title, "track": picks.track,
+                               "other_tracks": list(picks.other_tracks)})
+            used = {*picks.lines.values(), *(slot.position for slot in picks.slots)}
+            for item in read.items:
+                if item.position in used:
+                    for chunk, _start, _end in item.line.support:
+                        line_chunks[chunk.chunk_id] = (chunk, handle)
+        def wanted(code):
+            return code not in done and not (equivalents.get(code, frozenset()) & done)
+        selected = [code for code in dict.fromkeys([*picked, *extra]) if wanted(code)]
+        book = _CourseBook()
+        courses, records, credits = book.courses, book.records, book.credits
+        assumed_grades = book.assumed_grades
+        unverified: list[str] = []
+
+        def gather(codes):
+            self._gather_courses(book, codes)
+
+        def first_route(blocker):
+            """The prerequisite a blocked course still needs: the first route the graph lists."""
+            groups = [list(group) for group in blocker.alternative_groups] or [
+                [code] for code in blocker.alternatives]
+            routes = []
+            for group in groups:
+                codes = [normalize_code(code) or code for code in group]
+                if codes and all(current(code) for code in codes):
+                    routes.append(codes)
+            # An Atlanta student takes the Atlanta course; Oxford codes come last.
+            routes.sort(key=lambda codes: any(is_oxford(code) for code in codes))
+            return routes[0] if routes else []
+
+        def settle():
+            """Plan the selection, adding the prerequisites the graph says it still needs.
+
+            A course whose requirements cannot be read still has to be taken: it is
+            planned with no known prerequisites and reported as order_unverified.
+            """
+            plan = plan_sequence(courses, selected, completed, equivalents)
+            for _round in range(8):
+                needed, unreadable = [], []
+                for blocker in plan.blockers:
+                    if blocker.reason in {"missing_prerequisite", "alternative_required"}:
+                        needed.extend(code for code in first_route(blocker)
+                                      if code not in selected and wanted(code))
+                    elif (blocker.reason in {"requirements_unparsed", "requirements_invalid",
+                                             "unresolved_condition"}
+                          and blocker.code in courses and blocker.code not in unverified):
+                        unreadable.append(blocker.code)
+                needed = list(dict.fromkeys(needed))[:12]
+                if len(selected) + len(needed) > 45:
+                    needed = []
+                for code in unreadable:
+                    course = courses[code]
+                    courses[code] = CourseRequirement(code, course.title, "none",
+                                                      lifecycle=course.lifecycle)
+                    unverified.append(code)
+                if not needed and not unreadable:
+                    break
+                selected.extend(needed)
+                gather(needed)
+                plan = plan_sequence(courses, selected, completed, equivalents)
+            return plan
+
+        gather(selected)
+        plan = settle()
+        # The model's own picks fill the slots they fit first.
+        spare = [code for code in extra if code not in picked]
+        placeholders, slot_fills = [], []
+        for slot in slots:
+            fit_extra = [code for code in spare if slot.subject is None
+                         or slot_candidates(slot, [code], set())]
+            used = fit_extra[:slot.count]
+            spare = [code for code in spare if code not in used]
+            open_count = slot.count - len(used)
+            if open_count and slot.subject is not None:
+                candidates = slot_candidates(slot, known - retired,
+                                             {*selected, *done, *extra})[:24]
+                gather(candidates)
+                # Topics, directed study and research courses change or need a sponsor,
+                # so a plan does not count on them.
+                candidates = [code for code in candidates if code in courses
+                              and course_designation(courses[code].title) is None]
+                def soonest(code):
+                    trial = plan_sequence(courses, [*selected, code], completed, equivalents)
+                    stage = next((index for index, stage in enumerate(trial.stages)
+                                  if code in stage), 99)
+                    return (any(b.code == code for b in trial.blockers), stage)
+                chosen = sorted(candidates, key=lambda code: (*soonest(code), code))[:open_count]
+                selected.extend(chosen)
+                slot_fills.append({"line": slot.text, "courses": chosen})
+                open_count -= len(chosen)
+                plan = settle()
+            placeholders.extend(slot_label(slot, index) for index in range(1, open_count + 1))
+        month = datetime.now(ZoneInfo("America/New_York")).month
+        cap_credits = float(max_credits or requested_credit_cap(self.question or ""))
+        cap_courses = int(max_courses or requested_course_cap(self.question or ""))
+        fit = fit_terms(
+            plan, asked_terms=terms, placeholders=placeholders, credits=credits,
+            seasons=self._plan_seasons(sorted(courses)), completed=completed,
+            max_credits=cap_credits, max_courses=cap_courses,
+            # Planning in the fall plans from spring; planning in the spring, from fall,
+            # unless the student said when they start.
+            first_season=requested_first_season(self.question or "")
+            or ("Spring" if month >= 8 else "Fall"))
+        staged = [code for stage in plan.stages for code in stage]
+        chunks = {records[code].chunk_id: records[code] for code in staged if code in records}
+        refs = {records[code].chunk_id: (code,) for code in staged if code in records}
+        for chunk_id, (chunk, handle) in line_chunks.items():
+            chunks.setdefault(chunk_id, chunk)
+            refs.setdefault(chunk_id, (handle,))
+        ids = self.acquire(list(chunks.values()), refs=refs, action="plan_terms",
+                           progress_key=("plan_terms", tuple(handles), tuple(completed),
+                                         tuple(extra), terms, track))
+        by_chunk = {e.chunk_id: e.evidence_id for e in self.store.evidence(self.run.run_id)}
+        course_evidence = {code: by_chunk[str(records[code].chunk_id)]
+                           for code in staged if code in records}
+        line_evidence = list(dict.fromkeys(by_chunk[str(chunk_id)] for chunk_id in line_chunks))
+        chain = list(fit.chain)
+        examples = {code for fill in slot_fills for code in fill["courses"]}
+        first = fit.packing.terms[0] if fit.packing.terms else ()
+
+        def needs(node):
+            if isinstance(node, CourseRef):
+                return [normalize_code(node.code) or node.code]
+            if isinstance(node, (AllOf, AnyOf)):
+                return [code for child in node.items for code in needs(child)]
+            return []
+        # What each first-term course builds on that the student already has, so the
+        # reply can say "CS 171 needs CS 170, which you have" where it names the course.
+        first_needs = {code: sorted({c for c in needs(courses[code].prerequisites) if c in done})
+                       for code in first if code in courses}
+        result = {
+            "check_id": "t_" + json_digest({"handles": list(handles), "completed": completed,
+                                            "extra": extra, "terms": terms,
+                                            "track": track})[:24],
+            "programs": programs, **({"tracks": tracks} if tracks else {}),
+            "asked_terms": terms, "fits": fit.fits,
+            "conclusion": "fits" if fit.fits else "does_not_fit",
+            "minimum_terms": fit.minimum_terms,
+            "load": {"max_credits": cap_credits, "max_courses": cap_courses},
+            "terms": [{"term": index + 1, "season": fit.seasons[index],
+                       "courses": [code for code in codes if code not in examples],
+                       **({"example_electives": [code for code in codes if code in examples]}
+                          if any(code in examples for code in codes) else {}),
+                       "credits": fit.packing.credits[index]}
+                      for index, codes in enumerate(fit.packing.terms)],
+            "unscheduled": list(fit.packing.unscheduled),
+            "first_term_needs": {code: codes for code, codes in first_needs.items() if codes},
+            "asked": "how_many" if requested_terms(self.question or "") is None else "fit",
+            "longest_prerequisite_chain": chain,
+            "chain_evidence_ids": [course_evidence[c] for c in chain if c in course_evidence],
+            "completed_codes": [code for code in completed if code not in assumed_labs],
+            "assumed_labs_done": assumed_labs, "extra_codes": extra,
+            "slot_examples": slot_fills,
+            "unnamed_slots": [{"line": slot.text, "count": slot.count} for slot in slots
+                              if slot.subject is None],
+            "order_unverified": sorted(unverified),
+            "blocked": [{"code": b.code, "reason": b.reason} for b in plan.blockers],
+            "assumed_grade_requirements_met": sorted(set(assumed_grades)),
+            "course_evidence_ids": course_evidence, "program_line_evidence_ids": line_evidence,
+            "evidence_ids": ids,
+            "scope": ("These programs' courses (one track, one course per choice), the "
+                      "prerequisites they need, in fall and spring terms at this load. "
+                      "slot_examples are the soonest-reachable courses that fit a line, to "
+                      "test timing, not recommendations; unnamed_slots take room but carry no "
+                      "prerequisites. order_unverified courses have requirements that could "
+                      "not be read. Not general education, the College's total hours to "
+                      "graduate, AP or transfer credit, summer terms or seats."),
+        }
+        self.term_plans[result["check_id"]] = result
+        self.store.record_action(self.run.run_id, action_kind="term_plan", details=result)
+        return result
+
+    def _gather_courses(self, book, codes) -> None:
+        """Read courses' records and parsed requirements into `book`, four at a time.
+
+        The status logic mirrors the artifact pipeline's. A grade condition is
+        stripped, and the course listed in assumed_grades: a plan assumes the
+        student earns the grade, and the reply says so.
+        """
+        courses, records, credits = book.courses, book.records, book.credits
+        assumed_grades = book.assumed_grades
+        codes = [code for code in dict.fromkeys(codes) if code not in courses]
+        for start in range(0, len(codes), 4):
+            reads = read_courses(self.conn, self.scope, codes[start:start + 4])
+            self.conn.commit()
+            lifecycle = {read.code: read.lifecycle for read in reads}
+            chunks = []
+            for read in reads:
+                header = f"{read.code}: {read.title}"
+                record = next((c for c in read.chunks
+                               if c.text.partition("\n")[0] == header), None)
+                if record is not None:
+                    records[read.code] = record
+                    credits[read.code] = stated_credits(record.text) or 3.0
+                chunks.extend(read.chunks)
+            cited = [CitedChunk(c.chunk_id, c.source_id, c.chunk_index,
+                                self.scope.sources[c.source_id].filename, c.locator_label,
+                                c.text, (), 0, 0, i + 1) for i, c in enumerate(chunks)]
+            context = load_advising_context(self.conn, collection_id=self.scope.collection_id,
+                                            chunks=cited)
+            self.conn.commit()
+            for course in context["courses"]:
+                stored = course.get("stored_parse_status")
+                if (course.get("blocker_reason") == "description_requirement_unparsed"
+                        and stored in {"none", "parsed"}):
+                    status = stored
+                elif course["requirements_evidence_complete"]:
+                    status = course["parse_status"]
+                else:
+                    status = "unparsed"
+                raw = course["requisites_raw"]
+                if raw and GRADE_CONDITION.search(raw):
+                    # The plan assumes the student earns the grade; the reply says so.
+                    raw = GRADE_CONDITION.sub(" ", raw)
+                    assumed_grades.append(course["code"])
+                courses[course["code"]] = CourseRequirement(
+                    course["code"], course["title"], status, course["prerequisites"],
+                    course["corequisites"], raw, lifecycle.get(course["code"], "current"))
+
+    def check_plan(self, value, _scope):
+        unstated = self._unstated_completed(value.completed_codes)
+        if unstated:
+            raise InvalidResearchRecord([(
+                "completed_codes may hold only courses the student said they completed; they "
+                f"did not name {', '.join(unstated)}")])
+        result = self._check_plan([list(term.courses) for term in value.terms],
+                                  [term.season for term in value.terms], value.completed_codes,
+                                  value.handles, value.max_credits, value.max_courses,
+                                  value.track)
+        return ResearchResult(data=result)
+
+    def _check_plan(self, terms, seasons, completed_codes, handles=(), max_credits=None,
+                    max_courses=None, track=None, *, origin=None) -> dict:
+        """Test a written-out schedule against the parsed graph: the model's workspace.
+
+        Where `_term_plan` builds a schedule, this checks one the student wrote or
+        the model drafted, course by course: what each builds on and where, and
+        what breaks (a prerequisite too late or missing, a season it is not
+        offered, a term over the load, a course taken twice). The model can change
+        the schedule and check again; the reply presents only a schedule that
+        passed.
+        """
+        equivalents = self._equivalents()
+        known = self._known_course_codes()
+        retired = self._retired_course_codes()
+        terms = [list(dict.fromkeys(normalize_code(c) or c for c in term)) for term in terms]
+        completed = list(dict.fromkeys(normalize_code(c) or c for c in completed_codes))
+        planned = list(dict.fromkeys(code for term in terms for code in term))
+        assumed_labs = [f"{code}L" for code in completed if f"{code}L" in known
+                        and f"{code}L" not in completed and f"{code}L" not in planned]
+        completed.extend(assumed_labs)
+        book = _CourseBook()
+        self._gather_courses(book, [code for code in planned if code in known])
+        for code in planned:
+            if code in retired and code in book.courses:
+                book.courses[code] = replace(book.courses[code], lifecycle="retired")
+        month = datetime.now(ZoneInfo("America/New_York")).month
+        filled: list[str] = []
+        for season in seasons:
+            if season is None:
+                previous = filled[-1] if filled else None
+                season = ((requested_first_season(self.question or "")
+                           or ("Spring" if month >= 8 else "Fall")) if previous is None
+                          else "Spring" if previous == "Fall" else "Fall")
+            filled.append(season)
+        cap_credits = float(max_credits or requested_credit_cap(self.question or ""))
+        cap_courses = int(max_courses or requested_course_cap(self.question or ""))
+        check = check_terms(terms, filled, courses=book.courses, completed=completed,
+                            campus_equivalents=equivalents, credits=book.credits,
+                            offered=self._plan_seasons(planned), max_credits=cap_credits,
+                            max_courses=cap_courses)
+
+        def current(code):
+            return code in known and code not in retired
+        programs = []
+        line_chunks: dict = {}
+        for handle in dict.fromkeys(handles):
+            read = read_program(self.conn, self.scope, self.resolve(handle, "program"))
+            self.conn.commit()
+            lines = [PlanLine(i.position, i.section, i.line.text, i.choose,
+                              tuple(i.mentioned_course_codes)) for i in read.items]
+            coverage = requirement_coverage(lines, current, planned, completed,
+                                            equivalents=equivalents, track=track,
+                                            track_text=self.question or "")
+            used = set(coverage.pop("positions"))
+            programs.append({"program": read.pin.title, **coverage})
+            for item in read.items:
+                if item.position in used:
+                    for chunk, _start, _end in item.line.support:
+                        line_chunks[chunk.chunk_id] = (chunk, handle)
+        records = book.records
+        chunks = {records[c].chunk_id: records[c] for c in planned if c in records}
+        refs = {records[c].chunk_id: (c,) for c in planned if c in records}
+        for chunk_id, (chunk, handle) in line_chunks.items():
+            chunks.setdefault(chunk_id, chunk)
+            refs.setdefault(chunk_id, (handle,))
+        digest = json_digest({"terms": terms, "seasons": filled, "completed": completed,
+                              "handles": list(handles), "track": track,
+                              "load": [cap_credits, cap_courses]})[:24]
+        # A reply's own schedule is checked at finish, where no new evidence is issued.
+        ids = [] if origin == "reply" else self.acquire(
+            list(chunks.values()), refs=refs, action="check_plan",
+            progress_key=("check_plan", digest))
+        by_chunk = {e.chunk_id: e.evidence_id for e in self.store.evidence(self.run.run_id)}
+        course_evidence = {c: by_chunk[str(records[c].chunk_id)] for c in planned
+                           if c in records and str(records[c].chunk_id) in by_chunk}
+        line_evidence = list(dict.fromkeys(by_chunk[str(chunk_id)] for chunk_id in line_chunks
+                                           if str(chunk_id) in by_chunk))
+
+        def where(term):
+            return "completed" if term == 0 else f"term {term}"
+        rows = []
+        for index, term in enumerate(check.terms, 1):
+            row = {"term": index, "season": term.season, "credits": term.credits, "courses": [
+                {"code": c.code, "ok": not c.problems,
+                 **({"builds_on": [f"{code} ({where(t)})" for code, t in c.builds_on]}
+                    if c.builds_on else {}),
+                 **({"problems": list(c.problems)} if c.problems else {}),
+                 **({"cautions": list(c.cautions)} if c.cautions else {})}
+                for c in term.courses]}
+            if term.problems:
+                row["problems"] = list(term.problems)
+            if term.cautions:
+                row["cautions"] = list(term.cautions)
+            rows.append(row)
+        chain = longest_chain(check.prerequisites, set(planned))
+        verdict = ("has_problems" if check.problem_count else
+                   "works_with_cautions" if check.caution_count else "works")
+        student = plan_from_text(self.question or "")
+        origin = origin or ("student" if student and [codes for _s, codes in student] == terms
+                            else "model")
+        result = {
+            "check_id": "p_" + digest, "origin": origin,
+            "schedule_verdict": verdict,
+            "problem_count": check.problem_count, "caution_count": check.caution_count,
+            **({"program_verdict": ("covered" if all(p["verdict"] == "covered"
+                                                     for p in programs) else "incomplete"),
+                "programs": programs} if programs else {}),
+            "load": {"max_credits": cap_credits, "max_courses": cap_courses},
+            "terms": rows,
+            "longest_prerequisite_chain": chain,
+            "chain_evidence_ids": [course_evidence[c] for c in chain if c in course_evidence],
+            "completed_codes": [code for code in completed if code not in assumed_labs],
+            "assumed_labs_done": assumed_labs,
+            "assumed_grade_requirements_met": sorted(set(book.assumed_grades) & set(planned)),
+            "course_evidence_ids": course_evidence, "program_line_evidence_ids": line_evidence,
+            "evidence_ids": ids,
+            "scope": ("Order against the parsed prerequisites, seasons from the terms checked, "
+                      "and the load. builds_on is what each course needs and where the "
+                      "schedule has it. Cautions are what could not be confirmed (unreadable "
+                      "requirements, conditions, a summer course not seen in a captured "
+                      "summer). programs reads the lines the way the term planner does; "
+                      "unchecked lines name no course. Not "
+                      "general education, total hours, AP or transfer credit, or seats."),
+        }
+        self.plan_checks[result["check_id"]] = result
+        self.store.record_action(self.run.run_id, action_kind="plan_check", details=result)
+        return result
+
+    def _named_program_titles(self, question: str) -> list[str]:
+        """Programs a question names, with or without a degree word."""
+        pins = {pin.title: pin for pin in self.scope.programs.values()}
+        named = programs_named_in(question, list(pins))
+        if not named:
+            # "applied math and statistics", "my math major": no degree named. Where a
+            # subject has a BS and a BA, the BS is planned; the reply names the other.
+            by_subject: dict[str, str] = {}
+            for title in programs_named_by_subject(question, list(pins)):
+                subject = re.sub(r"\s*\((?:bs|ba|bba)\)\s*$", "", title,
+                                 flags=re.IGNORECASE).casefold()
+                if subject not in by_subject or "(bs)" in title.casefold():
+                    by_subject[subject] = title
+            named = list(by_subject.values())
+        # "the biology BS and chem minor": "chem" names a minor, not Chemistry (BS).
+        minors = re.findall(r"\b([a-z]{3,})\s+minor\b", question.lower())
+        return [title for title in named if "minor" in title.lower() or not any(
+            part.startswith(word) for word in minors
+            for part in re.findall(r"[a-z]+", title.lower()))]
+
+    def student_plan_call(self, question: str) -> tuple[str, dict] | None:
+        """The check to run before round one on a schedule the student wrote out.
+
+        "Fall: MATH 111, DATASCI 210; spring: MATH 210, DATASCI 220, does that work?"
+        is answered from the check of those exact terms, so the reply starts from
+        what each course builds on and what breaks, not from a reading of prose.
+        """
+        terms = plan_from_text(question)
+        if not terms:
+            return None
+        known = self._known_course_codes()
+        if not all(code in known for _season, codes in terms for code in codes):
+            return None
+        pins = {pin.title: pin for pin in self.scope.programs.values()}
+        completed = completed_from_text(question, known, self._equivalents())
+        planned = {code for _season, codes in terms for code in codes}
+        return ("advisor_check_plan", {
+            "terms": [{"season": season, "courses": codes} for season, codes in terms][
+                :MAX_PLAN_TERMS],
+            "completed_codes": [code for code in completed if code not in planned][:60],
+            "handles": [self.handle("program", pins[title].program_id)
+                        for title in self._named_program_titles(question)[:3]]})
+
+    def term_plan_call(self, question: str) -> tuple[str, dict] | None:
+        """The term plan to run before round one, or None.
+
+        A question asking whether a program it names fits in some number of terms
+        ("can I graduate in fewer than four semesters with the Data Science BS?")
+        gets the plan computed before the model writes a word, so the answer starts
+        from the laid-out terms rather than from arithmetic in prose.
+        """
+        if not asks_term_fit(question):
+            return None
+        pins = {pin.title: pin for pin in self.scope.programs.values()}
+        named = self._named_program_titles(question)
+        if not named:
+            return None
+        completed = completed_from_text(question, self._known_course_codes(), self._equivalents())
+        return ("advisor_plan_terms", {
+            "handles": [self.handle("program", pins[title].program_id) for title in named[:3]],
+            "completed_codes": list(completed)[:60], "terms": requested_terms(question) or 8})
+
+    def ensure_term_plan(self, question: str) -> None:
+        """Run the term plan once for a timeline question whose program was read but
+        not planned: a reply that has the program but no laid-out terms can only guess."""
+        if (getattr(self, "term_plans", None) or getattr(self, "term_plan_tried", False)
+                or not self.program_reads or not asks_term_fit(question or "")):
+            return
+        self.term_plan_tried = True
+        majors = [h for h, read in self.program_reads.items()
+                  if "minor" not in read.pin.title.casefold()]
+        handles = (majors or list(self.program_reads))[:1]
+        completed = completed_from_text(question, self._known_course_codes(), self._equivalents())
+        previous, self.execution_id = self.execution_id, None
+        try:
+            self._term_plan(handles, list(completed)[:60], [], requested_terms(question) or 8)
+        except (NotInScope, InvalidResearchRecord, EvidenceLimit, ValueError):
+            logger.info("term plan could not run for this turn", exc_info=True)
+        finally:
+            self.execution_id = previous
+
+    def _plan_seasons(self, codes) -> dict[str, frozenset[str]]:
+        seasons: dict[str, frozenset[str]] = {}
+        if not codes:
+            return seasons
+        for row in self.conn.execute(queries.get("research_course_offering_terms"),
+                                     {"collection_id": self.scope.collection_id,
+                                      "codes": list(codes)}).fetchall():
+            season = str(row["term"] or "").split(" ", 1)[0].casefold()
+            if season:
+                seasons[row["code"]] = seasons.get(row["code"], frozenset()) | {season}
+        self.conn.commit()
+        return seasons
+
     def suggest(self, value, _scope):
         groups = recommend(self.conn, collection_id=self.scope.collection_id,
                            query_vec=self.embedder.embed_query(value.goal),
@@ -1793,6 +2380,68 @@ class ResearchSession:
                            for code in candidate.course_codes)
         return ResearchResult(data={"state_revision": self.state.revision})
 
+    def _verify_written_schedules(self, decision) -> None:
+        """Check every term-by-term schedule a reply lays out before it is accepted.
+
+        The model may draft a schedule in prose instead of calling advisor_check_plan.
+        The server checks it here, the same way: one that passes stands, one that
+        breaks is refused with each course's problem so the model can fix it. The
+        student's own schedule, quoted back, and a term plan's layout are not
+        re-checked: their verdicts are already in the reply's context.
+        """
+        known = self._known_course_codes()
+        student = [codes for _season, codes in plan_from_text(self.question or "")]
+        laid_out = [[[*term.get("courses", ()), *term.get("example_electives", ())]
+                     for term in plan.get("terms", ())]
+                    for plan in getattr(self, "term_plans", {}).values()]
+
+        def from_plan(codes):
+            return any(len(codes) <= len(plan) and all(set(mine) <= set(theirs)
+                       for mine, theirs in zip(codes, plan, strict=False)) for plan in laid_out)
+        for block in decision.blocks:
+            terms = plan_from_text(block.text, written=True)
+            # A paragraph may quote the student's schedule before its own: the quoted
+            # terms are theirs, already checked, and not part of the reply's schedule.
+            for start in range(len(terms) - len(student) + 1) if student else ():
+                if [codes for _s, codes in terms[start:start + len(student)]] == student:
+                    terms = terms[:start] + terms[start + len(student):]
+                    break
+            codes = [list(term_codes) for _season, term_codes in terms]
+            if (len(codes) < 2 or codes == student or from_plan(codes)
+                    or not all(code in known for term in codes for code in term)):
+                continue
+            completed = completed_from_text(self.question or "", known, self._equivalents())
+            try:
+                result = self._check_plan(codes, [season for season, _codes in terms],
+                                          [c for c in completed if not any(c in t for t in codes)],
+                                          origin="reply")
+            except (NotInScope, InvalidResearchRecord, EvidenceLimit, ValueError):
+                logger.info("a reply's schedule could not be checked", exc_info=True)
+                continue
+            if result["schedule_verdict"] != "has_problems":
+                continue
+            labels = []
+            for term in result["terms"]:
+                labels += [f"term {term['term']}: {p['kind'].replace('_', ' ')}"
+                           for p in term.get("problems", ())]
+                for course in term["courses"]:
+                    for problem in course.get("problems", ()):
+                        detail = ""
+                        if problem.get("too_late"):
+                            detail += " (" + ", ".join(f"{code} is in term {when}" for code, when
+                                                       in problem["too_late"].items()) + ")"
+                        if problem.get("not_in_schedule"):
+                            detail += " (not in the schedule: " + ", ".join(
+                                problem["not_in_schedule"]) + ")"
+                        if problem.get("offered_in"):
+                            detail += " (offered " + "/".join(problem["offered_in"]) + ")"
+                        labels.append(f"{course['code']} in term {term['term']}: "
+                                      f"{problem['kind'].replace('_', ' ')}{detail}")
+            raise DecisionRejected(
+                "the term-by-term schedule you wrote was checked against the prerequisites and "
+                "breaks: " + "; ".join(labels[:8]) + ". Move each course after what it needs "
+                "(add the missing ones), or leave the schedule out")
+
     def finish(self, value, _scope):
         if value.decision.outcome == "declined":
             self.decision = declined_decision(value.decision)
@@ -1849,12 +2498,17 @@ class ResearchSession:
                     "is not in the Course Atlas, and point to the course it most likely means, "
                     "then answer about that course: "
                     + "; ".join(f"{code} -> {', '.join(unknown[code])}" for code in unpointed))
+            self._verify_written_schedules(value.decision)
             validate_final(value.decision, self.state, self.store.evidence(self.run.run_id),
                            self.supplied, finishable_checks, self.entity_evidence,
                            self.artifact_references, self._known_course_codes(),
                            self._retired_courses(value.decision), self.instructions,
                            frozenset(self.unknown_question_codes()),
-                           self.artifact_requested, tuple(self.grading_rules))
+                           self.artifact_requested, tuple(self.grading_rules),
+                           tuple(getattr(self, "term_plans", {}).values())
+                           if asks_term_fit(self.question or "") else (),
+                           tuple(check for check in getattr(self, "plan_checks", {}).values()
+                                 if check["origin"] == "student"), self.question)
             policy = self.route_policy
             route_problems = perspective_problems(
                 value.decision, allowed=policy.perspective_blocks, must_search=policy.must_search,
@@ -2125,6 +2779,8 @@ class ResearchSession:
             ("compare_mentions", "Compare already read programs; overlap is mentions, never credit savings.", CompareInput, self.compare, ("handles",)),
             ("check_preparation", "Run deterministic dependency checks, never eligibility. completed_codes is required and must reflect the student's explicit report; use [] only when the student explicitly reports no completed courses, and ask if history is unknown. In blocker alternative_groups, each inner group requires all entries and the outer list offers alternative paths. If alternative_groups_truncated is true, more paths were omitted; do not treat the shown groups as exhaustive.", PreparationInput, self.preparation, ()),
             ("audit_program", "Check a student's reported courses against a fully read program. Ask if unknown. reviewed_rules false gives only the lines naming them, never that a requirement is met.", AuditInput, self.audit, ("handle",)),
+            ("plan_terms", "Lay a program's courses into fall and spring terms from the prerequisite graph: whether they fit in `terms` terms, the fewest terms they need, and the longest prerequisite chain. For 'can I finish/graduate in N semesters' or 'how long will it take'. Cite chain_evidence_ids and program_line_evidence_ids.", TermPlanInput, self.plan_terms, ("handles",)),
+            ("check_plan", "Check a schedule written out term by term, the student's own or one you drafted: each course says what it builds on and where, or what breaks (a prerequisite too late or missing, a season it is not offered, a term over the load, a course repeated), and with program handles, which lines it covers and which are still missing. Change the schedule and check again until it works before presenting it. Cite course_evidence_ids for the courses you name.", PlanCheckInput, self.check_plan, ("handles",)),
             ("suggest_courses", "Courses related to a goal, from the topic graph: suggestions, never requirements.", SuggestInput, self.suggest, ()),
             ("group_courses", "Sort courses into topic groups from the topic graph, to organize options by interest: pass course_codes, or a subject with min_level and max_level when a program names a level instead of courses. Call it before reading when more than four courses could fit.", GroupInput, self.group, ()),
             ("update_research", "Replace bounded comparison state, set active exact evidence and expected revision.", StateInput, self.update, ()),

@@ -532,3 +532,19 @@ def test_program_names_in_a_request(text, named):
     assert programs_named_in(text, _TITLES) == named
     # One program is "the" program only when it is the only one named.
     assert program_named_in(text, _TITLES) == (named[0] if len(named) == 1 else None)
+
+
+@pytest.mark.parametrize(("text", "named"), [
+    # A program named by subject alone is a major, both degrees where both exist.
+    ("can i finish applied math and statistics in 2 years",
+     ["Applied Mathematics and Statistics (BS)"]),
+    ("I'm a computer science major; can I finish in 3 semesters?",
+     ["Computer Science (BS)", "Computer Science (BA)"]),
+    # A minor is meant only when the request says minor; none here is one.
+    ("can I finish the biology minor in 2 semesters", []),
+    ("Make a checklist for my major.", []),
+])
+def test_program_names_without_a_degree(text, named):
+    from app.programs.naming import programs_named_by_subject
+
+    assert programs_named_by_subject(text, _TITLES) == named
