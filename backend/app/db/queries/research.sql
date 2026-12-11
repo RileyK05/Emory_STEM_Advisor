@@ -466,3 +466,18 @@ WHERE r.conversation_id = %(conversation_id)s
   AND r.workspace_key = %(workspace_key)s
   AND r.conversation_request_id IS DISTINCT FROM %(request_id)s
 ORDER BY r.created_at DESC, s.ordinal DESC LIMIT 1;
+
+-- name: research_courses_with_requisite
+-- Current, parsed courses whose prerequisite or corequisite tree names one of the
+-- codes (a course and its campus equivalents): "what needs MATH 112?".
+SELECT DISTINCT requiring.code
+FROM prereq_nodes edge
+JOIN courses requiring ON requiring.course_id = edge.course_id
+WHERE requiring.collection_id = %(collection_id)s
+  AND requiring.parse_status = 'parsed'
+  AND requiring.lifecycle = 'current'
+  AND edge.target_code = ANY(%(codes)s)
+  AND edge.kind IN ('prerequisite', 'corequisite')
+  AND edge.node_type = 'course'
+ORDER BY requiring.code
+LIMIT %(limit)s;

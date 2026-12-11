@@ -210,6 +210,30 @@ def _title_words(title: str) -> set[str]:
             if word not in _NAME_STOPWORDS}
 
 
+def _occurrences(text: str) -> dict[str, list[int]]:
+    """Every position of each program word. A subject before a course number
+    ("MATH 111") is a course, so it places no program word."""
+    found: dict[str, list[int]] = {}
+    for match in re.finditer(r"[a-z0-9]+", text.casefold()):
+        word, position = match.group(0), match.start()
+        if _BEFORE_COURSE_NUMBER.match(text, match.end()):
+            continue
+        for each in [*_PROGRAM_ACRO_ALIASES.get(word, ()), _program_word(word)]:
+            found.setdefault(each, []).append(position)
+    return found
+
+
+def _span(found: dict[str, list[int]], title_words: set[str]) -> int:
+    """The tightest stretch of the request holding every word of a title, in characters."""
+    best = None
+    ordered = sorted(title_words)
+    for anchor in found[ordered[0]]:
+        nearest = [anchor, *(min(found[w], key=lambda p: abs(p - anchor)) for w in ordered[1:])]
+        width = max(nearest) - min(nearest)
+        best = width if best is None or width < best else best
+    return best or 0
+
+
 def programs_named_in(text: str, titles: list[str]) -> list[str]:
     """Every program whose full title the request names, in the order it names them.
 
@@ -218,9 +242,14 @@ def programs_named_in(text: str, titles: list[str]) -> list[str]:
     title ("Economics (BA)" inside "Economics and Mathematics (BA)") is left out.
     """
     words = _request_words(text)
+    found = _occurrences(text)
     matched = [(_title_words(title), title) for title in titles]
+    # A title is named in one place: "CS BS ... add a math minor" names Computer
+    # Science (BS) and Mathematics (Minor), not Mathematics and Computer Science (BS)
+    # from words spread across the question.
     matched = [(title_words, title) for title_words, title in matched
-               if title_words and title_words <= words.keys()]
+               if title_words and title_words <= words.keys() and title_words <= found.keys()
+               and _span(found, title_words) <= 8 * len(title_words) + 8]
     kept = [(title_words, title) for title_words, title in matched
             if not any(title_words < other for other, _title in matched)]
     return [title for title_words, title in

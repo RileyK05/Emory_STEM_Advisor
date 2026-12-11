@@ -174,6 +174,30 @@ false = """Accepts the reply, restates it to confirm, thanks the advisor, asks a
 asks why something is so without doubting it, answers a question the advisor asked, or there is \
 no previous_advisor_reply."""
 
+[[signal]]
+name = "multi_step"
+# Turns on the deep budget and keeps the planning tools on offer every round. A miss
+# leaves a planning question in the ordinary budget, where it ran out of room; a false
+# hit only spends more time on a lookup. So the bar is low. Measured with router_eval.
+threshold = 0.4
+instructions = """Judge latest_message; use the earlier messages only to understand it. \
+Would a good answer have to work through several connected steps about this student's own \
+courses and semesters, where each step depends on the one before, rather than look up one \
+fact or give one recommendation?"""
+true = """Asks whether they can finish, graduate or double major in some number of semesters \
+or on time, how long a path takes, or which path is faster. Asks what happens to their plan if \
+they fail, drop, retake, skip or switch a course, add a minor or second major, start in spring, \
+take more or fewer credits, study abroad, take a semester off or do a co-op. Asks what they can \
+take next or now given what they finished, what a course opens up or delays, what order to take \
+courses in, or to check or fix a semester-by-semester schedule they wrote out. "if I fail MATH \
+112 what gets pushed back", "can I go abroad junior spring and still graduate", "what can I \
+take after CS 253 without CS 255", "is this schedule ok: fall CS 170, MATH 111; spring CS 171", \
+"is the BA or the BS faster for me"."""
+false = """Asks one fact (a prerequisite, a deadline, what a course covers, how many credits a \
+major needs, whether a course counts), even about a plan ("is CS 253 offered in spring"). Asks \
+which of two courses or majors to pick without asking how it plays out over their semesters. \
+Asks about careers, pay, stress or feelings, or is a greeting, a reaction or not advising."""
+
 # Which occupations a career question is about. Asked as one `choice`; its options
 # are built at load time from configs/career_occupations.toml (one per `soc`,
 # described by its title and paths), with `none` first so a tie means no pick.

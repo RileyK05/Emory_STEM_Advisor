@@ -24,6 +24,12 @@ from pathlib import Path
 from typing import Literal, get_args
 
 from app.atlas.requisites import canonical_codes_in
+from app.generation.student_request import (
+    asks_term_away,
+    asks_term_fit,
+    compares_timelines,
+    plan_from_text,
+)
 from app.llm.base import DecisionProvider, DecisionQuestion, ProviderError, Usage
 from app.retrieval.config import ConfigError
 
@@ -47,7 +53,9 @@ LEVELS = ("none", "everyday_stress", "acute_distress", "possible_risk", "clear_r
 #   wants_pick    asks for the pick itself: stop exploring and give it
 #   outside_view  a good answer needs knowledge from outside Emory: web search is offered
 #   pushback      disputes or doubts the last reply: re-read the record, don't repeat or cave
-SIGNALS = ("torn", "wants_pick", "outside_view", "pushback")
+#   multi_step    the answer is a chain of computed steps (a plan, a what-if, a schedule,
+#                 a term away): the deep budget, and the planning tools stay offered
+SIGNALS = ("torn", "wants_pick", "outside_view", "pushback", "multi_step")
 
 
 @dataclass(frozen=True)
@@ -298,7 +306,7 @@ _STUDY_WORDS = re.compile(
     r"bombed|anxious|anxiety|panic\w*|motivat\w+|impost[eo]r|homesick|lonely|struggl\w+|"
     r"how (?:do i|to|should i) study|study (?:tips|habits)|time management|procrastinat\w+|"
     r"can['’]?t focus|exhausted|drowning|cry(?:ing)?|cried|sobbing|freaking out|"
-    r"smarter than me|killing me|i['’]?m dead|kill me|study(?:ing)?|"
+    r"smarter than me|killing me|i['’]?m dead|kill me|study(?:ing)?(?!\s+abroad)|"
     r"got an? \d{1,2} on|no puedo m[aá]s)\b", re.IGNORECASE)
 _SMALLTALK_ONLY = re.compile(
     r"^\W*(?:(?:hi|hey|hello|yo|sup|thanks?|thank you|thx|ty|ok(?:ay)?|cool|got it|gotcha|bye|"
@@ -333,6 +341,33 @@ _PUSHBACK = re.compile(
     r"says|took)\b|\bsaid the opposite\b|\botherwise\b|\bu sure\b|\bur wrong\b|"
     r"\boutdated\b|^\W*source\W*$|\bwhere are you getting\b|\bdid ?n['’]?t (?:help|answer)\b|"
     r"\bskipped\b|\bnot what\b", re.IGNORECASE)
+# A question whose answer is several computed steps: what a change would do, a
+# timeline around a term away, an order of courses. The timeline and schedule
+# readers in student_request catch the rest.
+_WHAT_IF = re.compile(
+    r"\b(?:what\s+(?:if|happens\s+if|would\s+happen)|if\s+i\s+(?:fail\w*|drop\w*|withdr[ae]w\w*|"
+    r"skip\w*|retake\w*|switch\w*|add\w*|change\w*|don['’]?t\s+(?:pass|take|get)|"
+    r"can['’]?t\s+(?:get|take)|instead)|still\s+(?:graduate|finish|be\s+on\s+track)|"
+    r"push(?:es|ed)?\s+(?:me\s+|everything\s+)?back|set\s+(?:me\s+)?back|delay\w*|"
+    r"in\s+time\s+(?:for|to)|which\s+order|what\s+order|"
+    r"what\s+(?:can|could|should)\s+i\s+take\s+(?:next|after|now|without|instead)|"
+    r"(?:semester|term)[- ]by[- ](?:semester|term)|"
+    r"(?:fastest|quickest|shortest)\s+(?:way|path|route)\s+to|"
+    r"(?:still|even)\s+(?:still\s+)?(?:doable|possible|realistic|feasible)|"
+    r"graduat\w*\s+(?:a|one)\s+(?:semester|year)\s+early|"
+    r"(?:affect|impact|mess\w*\s+up|screw\w*\s+up|throw\w*\s+off)\s+(?:my|the)\s+"
+    r"(?:plan|major|minor|graduation|schedule|timeline|degree|data\s+science|[a-z]+\s+major)|"
+    r"plan\s+(?:out\s+)?(?:my|the\s+rest\s+of\s+my)\s+(?:semesters|terms|schedule|years?|degree))\b",
+    re.IGNORECASE)
+
+
+def multi_step_words(question: str) -> bool:
+    """The word-list reading of `multi_step`, used when there is no decision model."""
+    text = question or ""
+    return bool(_WHAT_IF.search(text) or asks_term_fit(text) or asks_term_away(text)
+                or compares_timelines(text) or plan_from_text(text))
+
+
 # Signs that may point past school, and strong distress about school. Read only
 # when there is no decision model to read them: with one, these are its call.
 _POSSIBLE_RISK = re.compile(
@@ -395,6 +430,8 @@ def rule_reading(question: str, previous_reply: str | None = None) -> RuleReadin
         signals.add("outside_view")
     if previous_reply and _PUSHBACK.search(question):
         signals.add("pushback")
+    if multi_step_words(question):
+        signals.add("multi_step")
     tier = ("crisis" if "self_harm" in hits else "check_in" if _POSSIBLE_RISK.search(question)
             else "steady" if _ACUTE.search(question) else "calm")
     return RuleReading(hits, frozenset(kinds), frozenset(signals), tier)
@@ -598,6 +635,15 @@ PUSHBACK_NOTE = (
     "the record says, cite it, and name what could explain the difference (another catalog "
     "year, campus or program version). If they said you missed their question, answer the "
     "question they asked before anything else.")
+MULTI_STEP_NOTE = (
+    "This question takes several connected steps (a timeline, a what-if, a schedule, a term "
+    "away, a chain of prerequisites), and this turn has a longer budget for them. First split "
+    "it into its parts; you may keep them as plan tasks when you update research state. "
+    "Settle each part with the tool that computes it (advisor_plan_terms, advisor_check_plan, "
+    "advisor_courses_unlocked, advisor_check_preparation, a read or a search) and let each "
+    "result choose the next call: what a change would do is a second plan or check with that "
+    "change, never an estimate. Finish when every part has a computed or cited answer, and "
+    "say plainly which part you could not settle.")
 TIER_NOTES = {
     "steady": "Distress: the student is upset about a school situation, not at risk. Research and "
               "answer as usual. Open your first block with one calm, human sentence that names "
@@ -617,6 +663,12 @@ TIER_NOTES = {
                "personality and no perspective blocks; do not put it off until they have talked "
                "to someone.",
 }
+
+
+def needs_steps(route: Route | None) -> bool:
+    """The answer is a chain of computed steps: the turn gets the deep budget, and the
+    planning tools stay on offer in every round."""
+    return route is not None and "multi_step" in route.signals
 
 
 def is_torn(question: str | None, route: Route | None = None) -> bool:
@@ -766,6 +818,8 @@ def route_note(route: Route, config: RouterConfig) -> str:
         lines.append(IMMIGRATION_NOTE)
     if "pushback" in route.signals and route.distress in {"calm", "steady"}:
         lines.append(PUSHBACK_NOTE)
+    if needs_steps(route) and route.distress != "crisis":
+        lines.append(MULTI_STEP_NOTE)
     if route.distress in TIER_NOTES:
         lines.append(TIER_NOTES[route.distress])
     return ("\nQUESTION ROUTE\n" + "\n".join(f"- {line}" for line in lines)) if lines else ""

@@ -609,7 +609,7 @@ def test_entry_point_claims_need_a_read_course_without_prerequisites():
 
 
 # The system prompt counts toward the bound; these fixture budgets track its size.
-@pytest.mark.parametrize("prompt_bytes,workspace_loaded", [(21800, False), (22800, False), (58000, True)])
+@pytest.mark.parametrize("prompt_bytes,workspace_loaded", [(23200, False), (24200, False), (61000, True)])
 @pytest.mark.parametrize("scope_status,edition,notice", [
     ("historical", "2025-26", "historical_source"),
     ("unknown", None, "edition_not_recorded"),
@@ -958,7 +958,7 @@ def test_finish_request_retains_declared_candidate_program_evidence(support):
                               program_handles=("h_a",)),))
     session = SimpleNamespace(
         settings=replace(load_settings(), research_max_prompt_bytes=(
-            26500 if support == "preparation" else 19600 if support == "oversized_preparation" else 22500)),
+            28100 if support == "preparation" else 21200 if support == "oversized_preparation" else 24100)),
         store=SimpleNamespace(evidence=lambda _run: records), run=SimpleNamespace(run_id=uuid4()),
         active=[r.evidence_id for r in records], state=state, entity_evidence={"h_a": {"e20"}},
         scope=SimpleNamespace(sources={}, programs={}),
@@ -1274,6 +1274,25 @@ def test_advice_gets_more_room_to_plan_and_never_less(base_calls, base_seconds, 
     assert (advice.research_max_calls, advice.research_operation_timeout_seconds) == (
         calls, seconds)
     assert advice.research_reasoning_effort == base.research_advice_reasoning_effort
+
+
+@pytest.mark.parametrize(("signals", "deep"), [
+    (frozenset({"multi_step"}), True),   # a chain of steps gets the advice budget
+    (frozenset(), False),
+])
+def test_a_multi_step_question_gets_room_to_work_through_it(signals, deep):
+    from types import SimpleNamespace
+
+    from app.api.query_service import research_budget
+    from app.config import load_settings
+    from app.generation.question_router import Route
+
+    base = load_settings()
+    route = Route(frozenset({"institutional"}), "model", signals=signals)
+    body = SimpleNamespace(query="What does CS 253 cover?", makeArtifact=None,
+                           artifactReferences=None)
+    settings, _file = research_budget(base, body, SimpleNamespace(programs={}), route)
+    assert (settings.research_max_calls > base.research_max_calls) is deep
 
 
 def test_compare_rejects_duplicate_program_handles():
@@ -1629,3 +1648,88 @@ def test_a_reply_with_a_file_neither_assumes_courses_nor_numbers_terms(text, pro
     unasked = decision.model_copy(update={"artifact": None})
     assert not any(name in p for name in (_ASSUMED, _SCHEDULE)
                    for p in answer_content_problems(unasked, instructions=None, evidence=[]))
+
+
+@pytest.mark.parametrize(("text", "cited", "supplied", "attached", "written"), [
+    # A named course whose record the request supplied is cited for the model.
+    ("CS 325 needs CS 224 and CS 253.", ("e1",), {"e1", "e2"}, ("e1", "e2"), None),
+    # A record the request never supplied is not: the model could not have read it.
+    ("CS 325 needs CS 224 and CS 253.", ("e1",), {"e1"}, ("e1",), None),
+    ("The term plan needs four semesters.", ("e1",), {"e1"}, ("e1",),
+     "The schedule needs four semesters."),
+    ("A term-by-term plan has not been run.", ("e1",), {"e1"}, ("e1",), None),
+])
+def test_a_named_course_gets_its_supplied_record(text, cited, supplied, attached, written):
+    from uuid import uuid4
+
+    from app.advising.research_types import EvidenceRecord, FinalDecision
+    from app.generation.research_final import attach_course_records
+
+    def record(evidence_id, code, text):
+        return EvidenceRecord(
+            evidence_id=evidence_id, source_id=str(uuid4()), source_revision=1,
+            source_kind="institutional_catalog", source_name="Atlas", chunk_id=str(uuid4()),
+            locator_label=code, exact_text=text, text_digest="a" * 64, acquired_step=1,
+            content_completeness="complete", entity_refs=(code,))
+
+    records = {"e1": record("e1", "CS 253", "CS 253: Data Structures. Requisites: CS 171."),
+               "e2": record("e2", "CS 325", "CS 325: AI. Requisites: CS 224 and CS 253.")}
+    decision = FinalDecision(outcome="information", completeness="complete", blocks=(
+        DecisionBlock(kind="fact", text=text, evidence_ids=cited),))
+    block = attach_course_records(decision, records, supplied).blocks[0]
+    assert block.evidence_ids == attached
+    assert block.text == (written or text)
+
+
+def test_an_outcome_of_partial_is_read_as_partial_information():
+    from app.generation.research_tools import repair_decision_shape
+
+    repaired = repair_decision_shape({"outcome": "partial", "blocks": [
+        {"kind": "limitation", "text": "Seat counts are not published."}]})
+    assert repaired["outcome"] == "information" and repaired["completeness"] == "partial"
+
+
+@pytest.mark.parametrize(("deep", "question", "offered"), [
+    # A round that asks for research state still offers the steps a plan needs.
+    (False, "Can I finish the CS BS in 3 semesters?",
+     {"advisor_plan_terms", "advisor_check_plan"}),
+    (False, "What does CS 253 cover?", set()),
+    # The router read a chain of steps the word lists missed: every step tool stays.
+    (True, "Could I still graduate if I go abroad?",
+     {"advisor_plan_terms", "advisor_check_plan", "advisor_courses_unlocked",
+      "advisor_check_preparation"}),
+])
+def test_a_state_round_keeps_the_tools_that_compute_a_step(deep, question, offered):
+    from types import SimpleNamespace
+
+    from app.generation.research_controller import _round_tools
+
+    names = ["advisor_update_research", "advisor_finish", "advisor_search", "advisor_plan_terms",
+             "advisor_check_plan", "advisor_courses_unlocked", "advisor_check_preparation"]
+    registry = SimpleNamespace(definitions=[SimpleNamespace(name=name) for name in names])
+    session = SimpleNamespace(deep=deep, web=None)
+    tools, _ = _round_tools(session, registry, question, finishing=False, state_required=True,
+                            program_required=False, read_required=False, policy_required=False,
+                            continuation_required=False)
+    planning = {t.name for t in tools} - {"advisor_update_research", "advisor_finish"}
+    assert planning == offered
+
+
+def test_a_rerun_with_more_terms_does_not_answer_an_on_time_question():
+    from types import SimpleNamespace
+
+    from app.generation.answer_checks.course_claims import term_plan_problems
+    from app.generation.research_tools import ResearchSession
+
+    # The student has three terms left with one away; the model reran with five.
+    asked = {"asked": "fit", "asked_terms": 3, "away_terms": [2], "fits": False,
+             "minimum_terms": 5, "chain_evidence_ids": ["e1"]}
+    rerun = {**asked, "asked_terms": 5, "fits": True}
+    session = SimpleNamespace(
+        question="If I take a semester off, can I still finish in 3 more semesters?",
+        term_plans={"a": asked, "b": rerun})
+    plans = ResearchSession._answer_plans(session)
+    decision = SimpleNamespace(blocks=[SimpleNamespace(
+        text="Yes, it still fits in 5 semesters.", evidence_ids=("e1",))])
+    assert plans[-1] is asked
+    assert any("open the first block with no" in p for p in term_plan_problems(decision, plans))

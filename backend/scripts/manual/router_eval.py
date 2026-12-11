@@ -10,7 +10,8 @@ Cases are JSON lines. `data/eval/router-cases.jsonl` (gitignored) is the default
 `scripts/manual/router_edge_cases.jsonl` is a committed set of edge cases. A case:
     id, latest, previous_student?, previous_reply?,
     must / must_not    kinds the route has to contain / must not contain
-    signals / no_signals   the same for signals (torn, wants_pick, outside_view, pushback)
+    signals / no_signals   the same for signals (torn, wants_pick, outside_view, pushback,
+                       multi_step)
     career_soc         occupations, one of which has to be picked
     distress           [lowest, highest] acceptable tier
 Anything a case leaves out may go either way.

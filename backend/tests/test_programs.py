@@ -509,7 +509,8 @@ def test_a_bare_number_is_a_course_only_when_the_subject_has_it(text, subject, e
 
 _TITLES = ["Computer Science (BS)", "Computer Science (BA)", "Biology (BS)", "Biology (BA)",
            "Applied Mathematics and Statistics (BS)", "Mathematics (BS)",
-           "Neuroscience and Behavioral Biology (BS)"]
+           "Neuroscience and Behavioral Biology (BS)", "Mathematics (Minor)",
+           "Computer Science (Minor)", "Mathematics and Computer Science (BS)"]
 
 
 @pytest.mark.parametrize(("text", "named"), [
@@ -525,6 +526,11 @@ _TITLES = ["Computer Science (BS)", "Computer Science (BA)", "Biology (BS)", "Bi
     # Several programs come back in the order the request names them.
     ("Compare the CS BS and the Biology BS", ["Computer Science (BS)", "Biology (BS)"]),
     ("Make a checklist for my major.", []),
+    # A title is named in one place, not from words spread across the question.
+    ("I'm a CS BS student who took MATH 111. Can I add a math minor too?",
+     ["Computer Science (BS)", "Mathematics (Minor)"]),
+    ("I'm in the CS BS but I keep thinking about switching over to the Biology BS instead",
+     ["Computer Science (BS)", "Biology (BS)"]),
 ])
 def test_program_names_in_a_request(text, named):
     from app.programs.naming import program_named_in, programs_named_in

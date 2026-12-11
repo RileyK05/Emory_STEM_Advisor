@@ -2,6 +2,7 @@
 import io
 import json
 from dataclasses import replace
+from datetime import date
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -1089,6 +1090,7 @@ def test_the_student_term_limits_are_read(text, credits, courses, terms):
     # A file of a given length is a request for a plan, not a question about fit.
     ("make a 4-semester plan for the CS BS", False),
     ("What do I need to take before CS 253?", False),
+    ("Which is faster for me, the CS BA or the CS BS?", True),
 ])
 def test_a_question_about_finishing_in_some_terms_is_recognized(text, asks):
     from app.generation.student_request import asks_term_fit
@@ -1523,6 +1525,8 @@ def test_the_course_check_reads_each_piece_and_names_its_section(rows, known, fl
     ("Last fall I took CS 170. Next semester I plan to take CS 171 and MATH 221, is that ok?",
      [(None, ["CS 171", "MATH 221"])]),
     ("Should I take CS 171 in fall or spring?", []),
+    # One term holds only the courses in its own sentence; the rest are finished.
+    ("If I fail MATH 112 this spring, what gets pushed back? I've done CS 170 and MATH 111.", []),
 ])
 def test_a_schedule_the_student_wrote_is_read_term_by_term(text, terms):
     from app.generation.student_request import plan_from_text
@@ -1546,3 +1550,43 @@ def test_a_schedule_a_reply_lays_out_is_read_for_checking(reply, terms):
     from app.generation.student_request import plan_from_text
 
     assert plan_from_text(reply, written=True) == terms
+
+
+@pytest.mark.parametrize(("text", "compares", "completed"), [
+    # Weighing two programs plans each on its own.
+    ("Which is faster for me, the CS BA or the CS BS?", True, []),
+    ("Can I finish the CS BS in 3 semesters?", False, []),
+    # The courses a timeline starts from are done; a bare "after" is not.
+    ("Would 20 credits let me finish the CS BS in 3 semesters after CS 170 and CS 171?", False,
+     ["CS 170", "CS 171"]),
+    ("Can I take CS 253 after CS 171?", False, []),
+])
+def test_timeline_comparisons_and_starting_courses_are_read(text, compares, completed):
+    from app.generation.student_request import compares_timelines, completed_from_text
+
+    assert compares_timelines(text) is compares
+    assert completed_from_text(text, {"CS 170", "CS 171", "CS 253"}, {}) == completed
+
+
+@pytest.mark.parametrize(("text", "today", "away", "on_time"), [
+    # December: term 1 is the sophomore spring, so junior spring is term 3 and
+    # senior spring, graduating on time, term 5.
+    ("I'm a sophomore in the CS BS. Can I study abroad junior spring and still graduate on time?",
+     date(2026, 12, 11), [3], 5),
+    # June: a rising junior's term 1 is junior fall.
+    ("I'm a rising junior. Can I go abroad in the spring of my junior year and graduate on time?",
+     date(2026, 6, 1), [2], 4),
+    ("Can I take a semester off next fall and still finish the CS BS in 4 more semesters?",
+     date(2026, 12, 11), [2], None),
+    ("Could I study abroad in spring 2028 and still finish the Data Science BS?",
+     date(2026, 12, 11), [3], None),
+    # A class-year term without the student's year cannot be placed: the model asks.
+    ("Can I study abroad junior spring?", date(2026, 12, 11), [], None),
+    # A season with no word for being away is a schedule, not a term away.
+    ("I'm a junior. Next fall I take CS 253; will I graduate on time?", date(2026, 12, 11), [], 3),
+])
+def test_a_term_away_is_placed_from_the_students_year(text, today, away, on_time):
+    from app.generation.student_request import away_terms_from_text, on_time_terms
+
+    assert away_terms_from_text(text, today) == away
+    assert on_time_terms(text, today) == on_time

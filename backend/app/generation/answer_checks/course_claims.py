@@ -263,8 +263,8 @@ def unread_course_problems(decision, refs, course_recommendations) -> list[str]:
     return problems
 
 
-_PLAN_JARGON = re.compile(r"\bterm[- ]plan\b|\bplan (?:I|we) ran\b|\bthe (?:plan )?check (?:says|shows|I ran)\b"
-                          r"|\b(?:run|ran)\s+a\s+check\b", re.IGNORECASE)
+_NO_DIFFERENCE = re.compile(r"\b(?:neither|same\s+(?:length|time|number)|equally|no\s+difference)\b",
+                            re.IGNORECASE)
 _YES_NO_OPENING = re.compile(r"^\s*(?:yes|no)\b", re.IGNORECASE)
 _TERM_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
                "ten", "eleven", "twelve")
@@ -290,12 +290,17 @@ def term_plan_problems(decision, plans) -> list[str]:
             "minimum_terms, give the longest prerequisite chain as the reason, and cite its "
             "chain_evidence_ids")
     written = "\n".join(block.text for block in decision.blocks)
-    if _PLAN_JARGON.search(written):
-        problems.append(
-            "do not name the term plan or the check to the student; say the courses laid out "
-            "term by term")
     latest = plans[-1]
     first = decision.blocks[0].text if decision.blocks else ""
+    if latest.get("asked") == "compare":
+        needs = {" and ".join(p["programs"]): p.get("minimum_terms") for p in plans
+                 if p.get("asked") == "compare"}
+        if len(set(needs.values())) > 1 and _NO_DIFFERENCE.search(first):
+            problems.append(
+                "the programs need different numbers of semesters ("
+                + "; ".join(f"{name}: {n}" for name, n in needs.items())
+                + "); say which is faster")
+        return problems
     if latest.get("asked") == "how_many" and _YES_NO_OPENING.match(first):
         problems.append(
             "the student asked how many semesters; open with the number, not yes or no")
@@ -337,10 +342,6 @@ def plan_check_problems(decision, checks) -> list[str]:
         problems.append(
             "the student's schedule was checked course by course in executed_plan_checks; "
             "cite course_evidence_ids for the courses you discuss")
-    if _PLAN_JARGON.search(written):
-        problems.append(
-            "do not name the check to the student; say what each course needs and where "
-            "the schedule has it")
     broken = []
     for term in latest.get("terms", ()):
         for course in term.get("courses", ()):

@@ -589,6 +589,7 @@ def pack_terms(
     max_courses: int = 5,
     max_terms: int = 8,
     first_season: str = "Fall",
+    away: frozenset[int] = frozenset(),
 ) -> TermPacking:
     """Pack prerequisite stages into terms with a credit and course cap.
 
@@ -598,7 +599,8 @@ def pack_terms(
     prerequisite. Among ready courses, the one with the longest chain still
     waiting on it goes first. A course's known offered seasons are a preference; when no
     season-matching course can fill a term, a ready course is used anyway so a
-    sparse offering record cannot deadlock the plan.
+    sparse offering record cannot deadlock the plan. A term in `away` (0-based: a
+    semester abroad or off) stays in the calendar with no courses.
     """
     stage_of = {code: index for index, stage in enumerate(plan.stages) for code in stage}
     if not stage_of:
@@ -648,6 +650,10 @@ def pack_terms(
 
     for index in range(max(0, max_terms)):
         season = cycle[index % len(cycle)]
+        if index in away:
+            terms.append(())
+            term_credits.append(0.0)
+            continue
         eligible = sorted(
             (unit for unit in remaining
              if dependencies[unit] <= done_units and not set(unit) & done_codes),
@@ -891,3 +897,118 @@ def check_terms(
         checked.append(TermCheck(season, load, tuple(results), tuple(term_problems),
                                  tuple(term_cautions)))
     return PlanCheck(tuple(checked), tuple(dict.fromkeys(edges)))
+
+
+@dataclass(frozen=True)
+class Reach:
+    """How close a student is to a course, from the parsed graph."""
+
+    code: str
+    # "open": every prerequisite is met; "one_away"/"further": the closest route
+    # still lacks one / several courses; "condition": only a condition (a grade,
+    # a permission) is left; "unreadable": requirements not parsed.
+    status: str
+    uses: tuple[str, ...] = ()
+    missing: tuple[str, ...] = ()
+    corequisites: tuple[str, ...] = ()
+    conditions: tuple[str, ...] = ()
+    # For a "what needs X" question: "required" when every route needs X,
+    # "one_option" when another route avoids it.
+    target: str | None = None
+
+
+def reachable_courses(
+    candidates: Sequence[str],
+    *,
+    courses: Mapping[str, CourseRequirement],
+    completed: Sequence[str] = (),
+    campus_equivalents: Mapping[str, frozenset[str]] | None = None,
+    target: str | None = None,
+) -> tuple[Reach, ...]:
+    """Which candidates the student can take now, and what the rest still need.
+
+    The reverse of a plan: from what the student finished, each course is open
+    (with the finished courses its route uses), one course away, or further,
+    always on the route closest to done. With a target ("what needs MATH 112?"),
+    each course also says whether every route needs the target or another route
+    avoids it. Conditions are reported, never judged.
+    """
+    equivalents = campus_equivalents or {}
+
+    def names(code: str) -> set[str]:
+        canonical = normalize_code(code) or code
+        return {code, canonical, *equivalents.get(code, ()), *equivalents.get(canonical, ())}
+
+    done = {normalize_code(code) or code for code in completed}
+    done_names = {name for code in done for name in names(code)}
+    aliases = frozenset(done_names - done)
+    target_names = names(target) if target else set()
+
+    def stem(code: str) -> str:
+        match = re.match(r"([A-Z]+)(?:_OX)?\s+(\d{3})", code)
+        return f"{match.group(1)} {match.group(2)}" if match else code
+
+    def is_target(code: str) -> bool:
+        # MATH 112Z and MATH_OX 112 are MATH 112 in another form, not another route.
+        return bool(names(code) & target_names) or (
+            target is not None and stem(code) == stem(target))
+
+    def gap(tree, owner, have_names):
+        """(ready, missing courses on the closest route, conditions) for one tree."""
+        have = {normalize_code(c) or c for c in have_names}
+        result = _evaluate(tree, owner, selected=set(), completed=have, courses=courses,
+                           completed_aliases=frozenset(), campus_equivalents=equivalents)
+        missing: list[str] = []
+        conditions: list[str] = []
+        for blocker in result.blockers:
+            if blocker.reason == "unresolved_condition":
+                conditions.append((blocker.alternatives or ("",))[0])
+                continue
+            if blocker.reason == "alternative_required":
+                groups = blocker.alternative_groups or tuple((c,) for c in blocker.alternatives)
+            else:
+                groups = ((blocker.alternatives[0] if blocker.alternatives else blocker.code),),
+            def rank(group):
+                lacking = [c for c in group if not names(c) & have_names]
+                return (sum(_COURSE_CODE.fullmatch(c) is None for c in group), len(lacking),
+                        sum("_OX" in c for c in group), lacking)
+            best = min(groups, key=rank)
+            missing.extend(c for c in rank(best)[3] if c not in missing)
+        return result.ready, missing, conditions
+
+    reached: list[Reach] = []
+    for code in candidates:
+        if names(code) & done_names:
+            continue
+        course = courses.get(code)
+        if course is None or getattr(course, "lifecycle", "current") != "current":
+            continue
+        try:
+            for tree in (course.prerequisites, course.corequisites):
+                if tree is not None:
+                    _walk(tree)
+            readable = course.parse_status in {"none", "parsed"}
+        except (AttributeError, TypeError, ValueError):
+            readable = False
+        if not readable:
+            reached.append(Reach(code, "unreadable"))
+            continue
+        ready, missing, conditions = gap(course.prerequisites, code, done_names | aliases)
+        _co_ready, co_missing, _co_conditions = gap(course.corequisites, code,
+                                                    done_names | aliases)
+        mentioned = [node.code for node in (_walk(course.prerequisites)
+                                            if course.prerequisites is not None else ())
+                     if isinstance(node, CourseRef)]
+        uses = tuple(dict.fromkeys(
+            min(names(c) & done) if names(c) & done else min(names(c) & done_names)
+            for c in mentioned if names(c) & done_names))
+        role = None
+        if target_names and any(is_target(c) for c in mentioned):
+            # Every route needs the target when even all its other courses do not open it.
+            others = {n for c in mentioned if not is_target(c) for n in names(c)}
+            role = "one_option" if gap(course.prerequisites, code, others)[0] else "required"
+        status = ("open" if ready else "one_away" if len(missing) == 1
+                  else "further" if missing else "condition")
+        reached.append(Reach(code, status, uses, tuple(missing), tuple(co_missing),
+                             tuple(conditions), role))
+    return tuple(reached)

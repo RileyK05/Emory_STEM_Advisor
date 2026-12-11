@@ -11,7 +11,12 @@ from __future__ import annotations
 import pytest
 
 from app.advising.research_types import DecisionBlock, FinalDecision
-from app.advising.sequence import CourseRequirement, SequencePlan, check_terms
+from app.advising.sequence import (
+    CourseRequirement,
+    SequencePlan,
+    check_terms,
+    reachable_courses,
+)
 from app.advising.term_plan import (
     PlanLine,
     fit_terms,
@@ -99,6 +104,21 @@ CS_LINES = [
      ["CS 170", "CS 171", "CS 253", "CS 370"], []),
     (CS_LINES, [], "the CS BS with the AI concentration",
      ["CS 170", "CS 171", "CS 253", "CS 371W", "CS 442", "CS 443"], []),
+    # Suggested areas for the electives are a menu, up to the next notes heading.
+    ([line(1, "Mathematics 111", ["MATH 111"]),
+      line(2, "Economics 101, 112 and 201", ["ECON 101", "ECON 112", "ECON 201"]),
+      line(3, "400 Level ECON Elective"),
+      line(4, "Areas of Specialization"),
+      line(5, "Four courses to include:", choose=4, section="Four courses to include"),
+      line(6, "Behavioral Economics (Econ 415)", ["ECON 415"], section="Four courses to include"),
+      line(7, "TWO of the following: ECON 310, ECON 315", ["ECON 310", "ECON 315"], 2,
+           "Four courses to include"),
+      line(8, "Additional Information", section="Four courses to include"),
+      # Notes that name the requirements' courses are not a second track.
+      line(9, "ECON 101, ECON 112 and ECON 201 are prerequisites for higher courses.",
+           ["ECON 101", "ECON 112", "ECON 201"], section="Four courses to include")],
+     [], "the economics major", ["MATH 111", "ECON 101", "ECON 112", "ECON 201"],
+     [("ECON", 1, 400, 499)]),
 ])
 def test_a_program_asks_for_one_course_per_choice_and_counts_what_it_does_not_name(
         lines, prefer, text, codes, slots):
@@ -144,6 +164,19 @@ def test_electives_never_push_a_prerequisite_chain_back_a_term():
     fit = fit_terms(plan, asked_terms=3, max_courses=2)
     assert fit.fits is True
     assert "MATH 111" in fit.packing.terms[0]
+
+
+def test_a_term_away_holds_no_courses_and_can_push_the_chain_back():
+    chain = SequencePlan(
+        stages=(("MATH 111",), ("MATH 210",), ("DATASCI 210",)), blockers=(), complete=True,
+        prerequisites=(("MATH 210", "MATH 111"), ("DATASCI 210", "MATH 210")))
+    away = fit_terms(chain, asked_terms=3, away=[2])
+    assert away.fits is False
+    assert away.minimum_terms == 4
+    assert away.packing.terms[1] == ()
+    assert away.packing.terms[2] == ("MATH 210",)
+    # Away after the courses are done costs nothing.
+    assert fit_terms(chain, asked_terms=4, away=[4]).fits is True
 
 
 def _course(code, prerequisites=None, corequisites=None):
@@ -204,6 +237,38 @@ def test_a_written_schedule_is_checked_course_by_course(terms, seasons, complete
     assert seen == found
 
 
+REACH = {course.code: course for course in (
+    _course("MATH 112", CourseRef("MATH 111")),
+    _course("MATH 211", AnyOf((CourseRef("MATH 112"), CourseRef("MATH 112Z")))),
+    _course("MATH 221", AnyOf((CourseRef("MATH 111"), CourseRef("MATH 112")))),
+    _course("CS 350", AllOf((CourseRef("CS 253"), CourseRef("CS 255")))),
+    _course("CS 334", AllOf((CourseRef("CS 253"), CourseRef("CS 224"), CourseRef("MATH 221")))),
+    _course("CS 485", Condition("permission of the instructor")))}
+
+
+@pytest.mark.parametrize(("completed", "target", "found"), [
+    # What is open, and what the rest still lack on the closest route.
+    (["MATH 111", "CS 253"], None, {
+        "MATH 112": ("open", ("MATH 111",), ()), "MATH 211": ("one_away", (), ("MATH 112",)),
+        "MATH 221": ("open", ("MATH 111",), ()), "CS 350": ("one_away", ("CS 253",), ("CS 255",)),
+        "CS 334": ("further", ("CS 253",), ("CS 224", "MATH 221")),
+        "CS 485": ("condition", (), ())}),
+])
+def test_what_a_student_can_take_follows_the_graph(completed, target, found):
+    reached = {r.code: (r.status, r.uses, r.missing)
+               for r in reachable_courses(list(REACH), courses=REACH, completed=completed)}
+    assert reached == found
+
+
+def test_a_course_that_every_route_needs_is_required_and_its_variants_count():
+    reached = {r.code: r.target for r in reachable_courses(
+        list(REACH), courses=REACH, completed=["MATH 111"], target="MATH 112")}
+    # MATH 112Z is MATH 112 in another form; MATH 221 can be reached through MATH 111.
+    assert reached["MATH 211"] == "required"
+    assert reached["MATH 221"] == "one_option"
+    assert reached["CS 350"] is None
+
+
 @pytest.mark.parametrize(("planned", "completed", "missing"), [
     # The schedule's own pick among a choice is the one that counts.
     (["CS 171", "CS 253", "CS 371W"], ["CS 170"], []),
@@ -233,7 +298,9 @@ PLAN = {"fits": False, "minimum_terms": 4, "asked_terms": 3, "asked": "fit",
     (PLAN, _reply(("fact", "No, it takes four semesters.", ("e9",))), "executed_term_plans"),
     # "Probably not" is not an answer: a plan that does not fit says how many it needs.
     (PLAN, _reply(("fact", "No, not in three semesters.", ("e3",))), "needs 4"),
-    (PLAN, _reply(("fact", "No. The term plan needs 4 semesters.", ("e3",))), "term by term"),
+    # Two programs that need different numbers of semesters are not "neither is faster".
+    ({**PLAN, "asked": "compare", "programs": ["CS (BA)"], "minimum_terms": 3},
+     _reply(("fact", "Neither is faster; the BA takes 3 terms.", ("e3",))), "say which is faster"),
     ({**PLAN, "fits": True, "asked": "how_many"},
      _reply(("fact", "Yes, 4 semesters is the minimum.", ("e3",))), "open with the number"),
     # A fit question gets the computed answer first, not a schedule with no verdict.
@@ -242,7 +309,9 @@ PLAN = {"fits": False, "minimum_terms": 4, "asked_terms": 3, "asked": "fit",
      "open the first block with yes"),
 ])
 def test_a_term_fit_reply_answers_from_the_plan(plan, reply, problem):
-    problems = term_plan_problems(reply, [plan])
+    plans = [plan] if plan.get("asked") != "compare" else [
+        {**plan, "programs": ["CS (BS)"], "minimum_terms": 4}, plan]
+    problems = term_plan_problems(reply, plans)
     if problem is None:
         assert problems == []
     else:
@@ -265,8 +334,6 @@ CHECK = {"schedule_verdict": "has_problems",
      "DATASCI 210 (term 1: prerequisite missing)"),
     (CHECK, _reply(("fact", "No: DATASCI 210 needs MATH 210 first.", ("e9",))),
      "course_evidence_ids"),
-    (CHECK, _reply(("fact", "No: DATASCI 210 needs MATH 210. I did not run a check on this.",
-                    ("e4",))), "do not name the check"),
     ({**CHECK, "schedule_verdict": "works", "terms": []},
      _reply(("fact", "No, that will not work.", ("e3",))), "do not say it fails"),
 ])

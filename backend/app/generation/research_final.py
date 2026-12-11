@@ -17,6 +17,8 @@ from app.advising.research_types import (
     validate_evidence_references,
     validate_fact_support,
 )
+from app.atlas.records import normalize_code
+from app.atlas.requisites import canonical_codes_in
 from app.generation.answer import Citation, GeneratedAnswer
 from app.generation.answer_checks.course_claims import (
     absent_code_problems,
@@ -49,7 +51,7 @@ from app.generation.answer_checks.safety import (
 from app.llm.base import Usage
 from app.retrieval.types import CitedChunk
 
-RESEARCH_PROMPT_VERSION = "research-70"
+RESEARCH_PROMPT_VERSION = "research-71"
 RESEARCH_RENDER_VERSION = "research-1"
 _MARKER = re.compile(r"\[\s*(?:e\d+|\d+(?:\s*[,;-]\s*\d+)*)\s*\]", re.IGNORECASE)
 
@@ -87,6 +89,70 @@ def normalize_decision(decision: FinalDecision, supplied) -> FinalDecision:
             block = block.model_copy(update={"evidence_ids": evidence})
             changed = True
         blocks.append(block)
+    return decision.model_copy(update={"blocks": tuple(blocks)}) if changed else decision
+
+
+# "term-by-term plan" is plain English; only the planner's own name is reworded.
+_PLAN_WORDS = ((re.compile(r"\b(the|a|this|that|my|your)\s+(?<!-)term[- ]plans?\b",
+                           re.IGNORECASE), "\\1 schedule"),
+               (re.compile(r"(?<![-\w])term[- ]plans?\b", re.IGNORECASE), "schedule"))
+
+
+def _record_code(record) -> str | None:
+    """The course a course record is about, from its locator ("DATASCI 210")."""
+    head = (record.locator_label or "").split(":", 1)[0].strip()
+    return head if head in set(record.entity_refs or ()) else None
+
+
+def attach_course_records(decision: FinalDecision, records: dict, supplied) -> FinalDecision:
+    """Cite a named course's record when the request supplied it and the block did not.
+
+    "CS 325 needs CS 224 and CS 253" with CS 253's record in hand but uncited was
+    refused, and after two refusals the answer the tools had computed was lost.
+    Attaching the supplied record of every course a fact or judgment names, and
+    of every recommended course, holds the reply to the same checks: they still
+    require each code in the cited text and each prerequisite stated. Planner
+    jargon ("the term plan") is reworded the same way, in code.
+    """
+    by_code: dict[str, str] = {}
+    for evidence_id in supplied:
+        record = records.get(evidence_id)
+        code = _record_code(record) if record is not None else None
+        if code is not None:
+            by_code.setdefault(code, evidence_id)
+    if not by_code and not any(p.search(b.text) for b in decision.blocks for p, _ in _PLAN_WORDS):
+        return decision
+    blocks, changed = [], False
+    recommended = {normalize_code(c) or c for c in decision.recommended_course_codes}
+    for block in decision.blocks:
+        text = block.text
+        for pattern, replacement in _PLAN_WORDS:
+            text = pattern.sub(replacement, text)
+        evidence = list(block.evidence_ids)
+        if block.kind in {"fact", "judgment"}:
+            cited = "\n".join(f"{records[e].locator_label}\n{records[e].exact_text}"
+                              for e in evidence if e in records)
+            present = set(canonical_codes_in(cited))
+            for code in canonical_codes_in(text):
+                code = normalize_code(code) or code
+                if code in by_code and code not in present and by_code[code] not in evidence:
+                    evidence.append(by_code[code])
+                    present.add(code)
+                    recommended.discard(code)
+        if text != block.text or len(evidence) != len(block.evidence_ids):
+            block = block.model_copy(update={"text": text, "evidence_ids": tuple(evidence)})
+            changed = True
+        blocks.append(block)
+    # A recommended course no block names gets its record on the first judgment.
+    loose = [by_code[c] for c in sorted(recommended) if c in by_code
+             and not any(by_code[c] in b.evidence_ids for b in blocks)]
+    if loose:
+        for index, block in enumerate(blocks):
+            if block.kind == "judgment":
+                blocks[index] = block.model_copy(update={
+                    "evidence_ids": tuple(dict.fromkeys([*block.evidence_ids, *loose]))})
+                changed = True
+                break
     return decision.model_copy(update={"blocks": tuple(blocks)}) if changed else decision
 
 
@@ -209,7 +275,8 @@ def validate_final(decision: FinalDecision, state: ResearchState | None,
                    grading_rules: Sequence[tuple[str, str, str]] = (),
                    term_plans: Sequence[dict] = (),
                    plan_checks: Sequence[dict] = (),
-                   question: str | None = None) -> None:
+                   question: str | None = None,
+                   allowed_numbers: frozenset[float] = frozenset()) -> None:
     candidates = {c.id: c for c in state.candidates} if state else {}
     records = {e.evidence_id: e for e in evidence}
     problems = (validate_decision_limits(decision) + validate_fact_support(decision)
@@ -241,7 +308,8 @@ def validate_final(decision: FinalDecision, state: ResearchState | None,
     established |= absent_codes
     problems += identity_problems(decision, established)
     problems += cited_support_problems(decision, records, absent_codes)
-    problems.extend(policy_number_problems(decision, records, stated_policy_numbers(question)))
+    problems.extend(policy_number_problems(
+        decision, records, stated_policy_numbers(question) | allowed_numbers))
     problems += web_support_problems(decision, records)
     problems += entry_claim_problems(decision, records)
     course_recommendations = advised_courses(decision, records)

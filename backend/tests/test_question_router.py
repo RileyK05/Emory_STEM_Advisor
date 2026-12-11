@@ -80,6 +80,12 @@ def test_route_kinds(question, decider, kinds, source):
     ("i want to end my life", None, {"institutional"}, set(), "crisis"),
     ("whats the point of anything", None, {"institutional"}, set(), "check_in"),
     ("having a panic attack about my final", None, {"study_and_wellbeing"}, set(), "steady"),
+    # A chain of computed steps: a what-if, a term away, what a course opens.
+    ("if I fail MATH 112 what gets pushed back", None, {"institutional"}, {"multi_step"}, "calm"),
+    ("im a sophomore in the CS BS, can I study abroad junior spring and still graduate on time?",
+     None, {"institutional"}, {"multi_step"}, "calm"),
+    ("what can i take after cs 253 without cs 255", None, {"institutional"}, {"multi_step"},
+     "calm"),
 ])
 def test_with_no_decision_model_the_word_lists_route(question, reply, kinds, signals, tier):
     route = route_question(None, question, config=CONFIG, previous_reply=reply)
@@ -101,6 +107,14 @@ def test_signals_are_the_models_reading_when_it_answers():
         FakeDecisionProvider({"pushback": 0.8}, _levels(possible_risk=0.5, none=0.5)),
         asked, config=CONFIG, previous_reply="You need 124 credit hours.")
     assert worried.distress == "check_in" and "disputing" not in route_note(worried, CONFIG)
+    # A chain of steps is the model's reading too, and the prompt says to compute each one.
+    planning = route_question(FakeDecisionProvider({"institutional": 0.9, "multi_step": 0.7}),
+                              "could I still graduate if I go abroad?", config=CONFIG)
+    assert "multi_step" in planning.signals and "several connected steps" in route_note(
+        planning, CONFIG)
+    assert "multi_step" not in route_question(
+        FakeDecisionProvider({"institutional": 0.9, "multi_step": 0.1}),
+        "if I fail MATH 112 what gets pushed back", config=CONFIG).signals
 
 
 def test_career_picks_only_with_career_outlook_and_never_none():

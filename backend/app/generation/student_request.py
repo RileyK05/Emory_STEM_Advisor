@@ -133,7 +133,8 @@ _YEAR_TERMS = re.compile(
 
 _TERM_COUNT = re.compile(
     r"\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d{1,2})"
-    r"[- ](?:semesters?|terms?)\b", re.IGNORECASE)
+    r"[- ](?:more\s+|remaining\s+|additional\s+|further\s+)?(?:semesters?|terms?)\b",
+    re.IGNORECASE)
 
 
 def requested_credit_cap(text: str) -> float:
@@ -204,7 +205,20 @@ def requested_terms(text: str) -> int | None:
 
 _HOW_LONG = re.compile(
     r"\bhow\s+(?:many|long)\b[^.?!]{0,40}\b(?:semesters?|terms?|years?|take)\b|"
-    r"\bgraduat\w*\s+early\b|\bearly\s+graduation\b", re.IGNORECASE)
+    r"\bgraduat\w*\s+early\b|\bearly\s+graduation\b|"
+    r"\b(?:faster|quicker|sooner|fastest|quickest|shortest)\b[^.?!]{0,60}"
+    r"\b(?:ba|bs|major|minor|degree|program|route|path|finish|graduate)\b|"
+    r"\b(?:ba|bs|major|minor|degree)\b[^.?!]{0,60}\b(?:faster|quicker|sooner|fastest|quickest)\b",
+    re.IGNORECASE)
+_COMPARE = re.compile(
+    r"\b(?:faster|quicker|sooner|fastest|quickest|shortest|versus|vs\.?|compare|"
+    r"which\s+(?:one|is|would|will))\b", re.IGNORECASE)
+
+
+def compares_timelines(text: str) -> bool:
+    """A question weighing programs' timelines against each other ("which is faster for
+    me, the CS BA or the CS BS?"): each program is planned on its own, not together."""
+    return asks_term_fit(text) and bool(_COMPARE.search(text or ""))
 _FIT_CUE = re.compile(
     r"\b(?:can|could|possible|able|feasible|realistic|doable|enough|fit|manage|on\s+track|"
     r"early|how)\b", re.IGNORECASE)
@@ -223,6 +237,133 @@ def asks_term_fit(text: str) -> bool:
         return True
     return (requested_terms(text) is not None
             and bool(_DONE_CUE.search(text) and _FIT_CUE.search(text)))
+
+
+# --- terms away ----------------------------------------------------------------
+# "Can I study abroad junior spring and still graduate on time?" names a term by
+# class year, so code needs the student's standing and the first planned term to
+# place it. Plans count fall and spring terms from the next one (term 1).
+
+_CLASS = r"freshman|first[- ]year|sophomore|junior|senior"
+_CLASS_INDEX = {"freshman": 0, "first-year": 0, "first year": 0, "sophomore": 1, "junior": 2,
+                "senior": 3}
+_STANDING = re.compile(
+    rf"\b(?:i\s*['’]?\s*m|i\s+am|as|currently)\s+(?:a\s+|an\s+)?(?P<rising>rising\s+)?"
+    rf"(?:second[- ]semester\s+)?(?P<year>{_CLASS})\b", re.IGNORECASE)
+_AWAY_CUE = re.compile(
+    r"\b(?:stud(?:y|ying)\s+abroad|abroad|exchange\s+(?:program|semester|term)|"
+    r"(?:semester|term)\s+(?:off|away|abroad)|take\s+(?:a|one|the)\s+(?:semester|term)\s+off|"
+    r"gap\s+semester|leave\s+of\s+absence|co-?op|away\s+from\s+(?:emory|campus|school))\b",
+    re.IGNORECASE)
+_AWAY_WHEN = re.compile(
+    rf"\b(?:(?P<s1>fall|spring)\s+(?:semester\s+)?(?:of\s+)?(?:my\s+)?(?P<y1>{_CLASS})"
+    rf"(?:\s+year)?|(?:my\s+)?(?P<y2>{_CLASS})(?:\s+year)?\s+(?P<s2>fall|spring)"
+    rf"|next\s+(?P<s3>fall|spring)|(?P<s4>fall|spring)\s+(?:of\s+)?(?P<cal>20\d{{2}}))\b",
+    re.IGNORECASE)
+_ON_TIME = re.compile(
+    r"\b(?:on\s+time|on\s+schedule|on\s+track|with\s+my\s+class|in\s+four\s+years|"
+    r"in\s+4\s+years|by\s+(?:the\s+end\s+of\s+)?(?:my\s+)?senior\s+(?:year|spring))\b",
+    re.IGNORECASE)
+
+
+def _class_index(label: str) -> int:
+    return _CLASS_INDEX[" ".join(label.casefold().replace("-", " ").split())]
+
+
+def first_planned_season(text: str, today) -> str:
+    """The season of a plan's term 1: the one the student starts in, else the next term.
+
+    Planning from August on plans from spring; before that, from fall.
+    """
+    return requested_first_season(text) or ("Spring" if today.month >= 8 else "Fall")
+
+
+def _term1_calendar_year(first_season: str, today) -> int:
+    if first_season == "Spring":
+        return today.year if today.month == 1 else today.year + 1
+    return today.year if today.month < 8 else today.year + 1
+
+
+def class_standing(text: str) -> tuple[int, bool] | None:
+    """The class year the student says they are in (0 first-year .. 3 senior), and
+    whether they said "rising"."""
+    match = _STANDING.search(text or "")
+    if not match:
+        return None
+    return _class_index(match.group("year")), bool(match.group("rising"))
+
+
+def _term1_class_year(text: str, first_season: str) -> int | None:
+    """Which class year term 1 belongs to. A spring term is the current year's; the
+    next fall is the following year's, unless the student said "rising"."""
+    standing = class_standing(text)
+    if standing is None:
+        return None
+    year, rising = standing
+    return year if first_season == "Spring" or rising else min(3, year + 1)
+
+
+def _academic_ordinal(class_year: int, season: str) -> int:
+    return class_year * 2 + (1 if season == "Spring" else 0)
+
+
+def away_terms_from_text(text: str, today) -> list[int]:
+    """The plan terms (1 = the next term) a student says they will spend away.
+
+    Only a term named near a word for being away counts ("study abroad junior
+    spring", "a semester off next fall", "abroad in spring 2028"). A class-year term
+    needs the student's standing; without it nothing is placed and the model asks.
+    """
+    text = text or ""
+    first = first_planned_season(text, today)
+    cues = [m.span() for m in _AWAY_CUE.finditer(text)]
+    if not cues:
+        return []
+    found: list[int] = []
+    for match in _AWAY_WHEN.finditer(text):
+        start, end = match.span()
+        if not any(start - 60 <= cue_end and cue_start <= end + 60
+                   for cue_start, cue_end in cues):
+            continue
+        index = None
+        if match.group("s3"):
+            index = 1 if match.group("s3").title() == first else 2
+        elif match.group("cal"):
+            season = match.group("s4").title()
+            year1 = _term1_calendar_year(first, today)
+            target = int(match.group("cal")) * 2 + (0 if season == "Spring" else 1)
+            index = target - (year1 * 2 + (0 if first == "Spring" else 1)) + 1
+        else:
+            season = (match.group("s1") or match.group("s2")).title()
+            label = match.group("y1") or match.group("y2")
+            year1 = _term1_class_year(text, first)
+            if year1 is not None:
+                index = (_academic_ordinal(_class_index(label), season)
+                         - _academic_ordinal(year1, first) + 1)
+        if index is not None and 1 <= index <= 12 and index not in found:
+            found.append(index)
+    return sorted(found)
+
+
+def on_time_terms(text: str, today) -> int | None:
+    """Terms left through senior spring, when the student asks about graduating on
+    time and says what year they are in."""
+    text = text or ""
+    if not _ON_TIME.search(text):
+        return None
+    first = first_planned_season(text, today)
+    year1 = _term1_class_year(text, first)
+    if year1 is None:
+        return None
+    return max(1, _academic_ordinal(3, "Spring") - _academic_ordinal(year1, first) + 1)
+
+
+def asks_term_away(text: str) -> bool:
+    """A question about fitting a program around a term away from Emory."""
+    text = text or ""
+    return bool(_AWAY_CUE.search(text) and (
+        _ON_TIME.search(text) or asks_term_fit(text)
+        or (_DONE_CUE.search(text) and _FIT_CUE.search(text))))
 
 
 # A term a student names in a schedule they wrote: "Fall 2027:", "spring semester",
@@ -266,7 +407,11 @@ def plan_from_text(text: str, *, written: bool = False) -> list[tuple[str | None
     for index, marker in enumerate(markers):
         end = markers[index + 1].start() if index + 1 < len(markers) else len(text)
         end = min([end, *(m.start() for m in past if m.start() > marker.end())])
-        if written and (stop := re.search(r"\.(?:\s|$)|\n", text[marker.end():end])):
+        if (written or len(markers) == 1) and (
+                stop := re.search(r"[.?!](?:\s|$)|\n", text[marker.end():end])):
+            # One term is a schedule only for the courses in its own sentence: in
+            # "if I fail MATH 112 this spring, what slips? I've done CS 170 and
+            # MATH 111" the courses after it are finished, not planned.
             end = marker.end() + stop.start()
         codes = list(dict.fromkeys(normalize_code(code) or code
                                    for code in canonical_codes_in(text[marker.end():end])))
@@ -331,6 +476,11 @@ _WITH_DONE_RE = re.compile(
 )
 
 
+# "finish the CS BS in 3 semesters after CS 170, CS 171 and MATH 111": the courses a
+# timeline starts from are done. A bare "after" ("take CS 253 after CS 171") is not.
+_TIMELINE_AFTER_RE = re.compile(
+    r"\b(?:semesters?|terms?|years?)\s+after\s+(?:taking\s+|finishing\s+|completing\s+)?"
+    r"(?P<span>[^.!?\n;]{1,100})", re.IGNORECASE)
 _HAVE_AP_RE = re.compile(
     r"\b(?:have|with|got)\s+(?:ap|ib)\s+(?P<span>[^.!?\n]{1,60})",
     re.IGNORECASE,
@@ -408,7 +558,7 @@ def _completed_spans(text: str) -> list[str]:
     """The parts of a message where the student says what they finished."""
     spans: list[str] = []
     source_text = text or ""
-    for regex in (_COMPLETED_CUE_RE, _WITH_DONE_RE, _HAVE_AP_RE):
+    for regex in (_COMPLETED_CUE_RE, _WITH_DONE_RE, _HAVE_AP_RE, _TIMELINE_AFTER_RE):
         for match in regex.finditer(source_text):
             prefix = re.split(r"[.!?\n;]", source_text[max(0, match.start() - 28):match.start()])[-1]
             if _NEG_BEFORE_CUE_RE.search(prefix):

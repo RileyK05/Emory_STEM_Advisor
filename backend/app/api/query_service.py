@@ -48,6 +48,7 @@ from app.generation.question_router import (
     is_torn,
     load_router_config,
     load_support_replies,
+    needs_steps,
     only_about_memory,
     only_immigration,
     only_out_of_scope,
@@ -294,14 +295,15 @@ def research_budget(settings, body, scope, route, history_context=None):
 
     A file code builds from a named program: code reads the program before round
     one and the reply only introduces the file. An attached file is a revision.
-    Otherwise a request for advice gets the longer budget.
+    Otherwise a request for advice, or a question the router reads as a chain of
+    steps (`multi_step`), gets the longer budget.
     """
     file = (None if getattr(body, "artifactReferences", None) else
             file_turn(body.query, getattr(body, "makeArtifact", None),
                       [pin.title for pin in scope.programs.values()]))
     if file is not None:
         settings = file_budget(settings)
-    elif ("choice" in route.categories or asks_for_advice(body.query)
+    elif ("choice" in route.categories or asks_for_advice(body.query) or needs_steps(route)
           or is_torn(body.query, route) or still_deciding(body.query, history_context, route)):
         settings = advice_budget(settings)
     return settings, file
@@ -335,6 +337,7 @@ def _apply_route(session, route, router_config, body, scope, file, replies,
                  history_context=None, web_search=None) -> None:
     """Give the session its route: the policy, the prefetched calls, the distress handling."""
     session.route = route
+    session.deep = needs_steps(route)
     torn = file is None and (is_torn(body.query, route)
                              or still_deciding(body.query, history_context, route))
     session.route_policy = combined(route, pins_place=bool(places_in(body.query)), torn=torn)
@@ -342,8 +345,8 @@ def _apply_route(session, route, router_config, body, scope, file, replies,
         session.web = web_search
     session.prefetch = [("advisor_search", arguments) for arguments in
                         prefetch_searches(route, session.route_policy, router_config, body.query)]
-    if file is None and (plan := session.term_plan_call(body.query)) is not None:
-        session.prefetch.append(plan)
+    if file is None:
+        session.prefetch.extend(session.term_plan_calls(body.query))
     if file is None and (check := session.student_plan_call(body.query)) is not None:
         session.prefetch.append(check)
     if file is not None:

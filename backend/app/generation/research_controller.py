@@ -166,6 +166,11 @@ READINESS AND LIMITS
 - Whether a program fits in N semesters, how long it takes, or finishing early is answered from a term plan, never from arithmetic of your own: executed_term_plans when the server ran one, otherwise advisor_plan_terms with the program handle(s), the courses the student said they finished, and N ("fewer than four" is 3). Pass extra_codes for lines that name no course once you have read fitting courses, and track for a named concentration.
 - From a term plan (outcome=information): the first block says yes or no from fits, with minimum_terms (when asked is how_many, just minimum_terms, no yes or no), and gives the longest prerequisite chain as the reason, naming each course in order and citing chain_evidence_ids. Then name the first term's courses as the next step, each with what it builds on from first_term_needs in the same block; example_electives are one way to fill an elective line, so say "an elective such as". The load is an assumption block ("at up to 16 credits a term"), never a fact. Never write "term plan" or "the plan" to the student; say the courses laid out term by term. In one short sentence, say what it leaves out: general education and the College's total hours to graduate (read Degree Requirements for the number), AP or transfer credit, and summer terms. slot_examples only show timing: call them examples, never requirements. Mention order_unverified and assumed_labs_done when present.
 - To test a schedule (the student's own, or a variation: another first term, a heavier load, an added minor), write it out term by term and call advisor_check_plan; executed_plan_checks holds the result, and the server already checked a schedule the student wrote. Each course is ok, with builds_on (what it needs and where the schedule has it), or lists problems: a prerequisite too late or missing (move it after, or add one of the options), not offered that season, a term over the load, a repeat. Answer a student's schedule from its check: yes or no first, then each problem course with what it needs and where it can go; cite course_evidence_ids. Before you present a changed schedule, fix it and check again until schedule_verdict is not has_problems; never present a term-by-term schedule that no check or term plan produced. What a change would do (another load, start or minor) is a new plan or check with that change, never your estimate.
+- When if_already_taken is present, the schedule only lacks courses before its first term: say what it needs if the student has not taken them, what is left if they have (its problems), and ask which.
+- What a student can take now, what a course opens, what failing or skipping a course delays, or which courses avoid one: advisor_courses_unlocked (a subject and levels, or needs_code), never a list from memory; its results stay in executed_reachability, so do not call it again with the same arguments.
+- To compare programs' timelines (asked=compare), give each program's minimum_terms from its own plan.
+- A semester abroad, off or on a co-op is a term away: advisor_plan_terms with away_terms (1 is the next term, then alternating fall and spring; the server reads "junior spring" when the student gives their year, else ask it). Terms before it are on campus. With away_terms_from_question the student already said when, so do not ask. Answer yes or no from fits for the terms they have with that term away (never from a rerun with more terms), compare minimum_terms with without_away, and name each delayed_by_away course and why (offered_only means it runs only in the season they are away). Credit earned away is not in the plan: say the program decides what it counts for, and search the study-abroad policy for the rules.
+- Answer every part of the question. A plan or check covers timing and order only; search and read for the rest (credit limits, policies, study abroad) before finishing.
 - For what is left in a program, read all of it, then run advisor_audit_program on their reported courses. If reviewed_rules is false, say which lines name them and which do not, and that this is no official audit.
 - Do not invent fit scores, job probabilities or skills, course coverage, or a universal best major.
 - Career statistics need source dates and geography; disclose missing career evidence.
@@ -756,7 +761,9 @@ def _finish_repair_hint(reason, state=None):
             "preparation check as information, not as a candidate preference."
         )
     return (
-        "Correct the rejected final decision. Finish with only advisor_finish, using its exact schema. "
+        "Correct the rejected final decision. When the feedback asks you to read, search or check "
+        "something and that tool is offered, call it first; otherwise finish with advisor_finish, "
+        "using its exact schema. "
         "decision must be an object. Do not add decision.program_handles or outer unresolved_questions: "
         "program_handles belong only to working-state candidates; unresolved_questions belongs inside decision. "
         "Use only registered candidate IDs from state_model_assessments, never h_ handles or course names. "
@@ -805,7 +812,9 @@ _TERM_PLAN_KEYS = (
     "check_id", "programs", "tracks", "asked", "asked_terms", "fits", "conclusion", "minimum_terms",
     "load", "terms", "first_term_needs", "longest_prerequisite_chain", "chain_evidence_ids",
     "program_line_evidence_ids", "completed_codes", "assumed_labs_done", "slot_examples",
-    "unnamed_slots", "order_unverified", "assumed_grade_requirements_met", "scope")
+    "unnamed_slots", "field_slots_met_by_other_program", "order_unverified", "away_terms",
+    "away_terms_from_question", "without_away", "delayed_by_away",
+    "assumed_grade_requirements_met", "scope")
 
 
 def _term_plan_summary(plan: dict) -> dict:
@@ -820,7 +829,7 @@ def _term_plan_summary(plan: dict) -> dict:
 
 
 _PLAN_CHECK_KEYS = (
-    "check_id", "origin", "schedule_verdict", "problem_count", "caution_count",
+    "check_id", "origin", "schedule_verdict", "problem_count", "caution_count", "if_already_taken",
     "program_verdict", "programs", "load", "terms", "longest_prerequisite_chain",
     "chain_evidence_ids", "course_evidence_ids", "program_line_evidence_ids", "completed_codes",
     "assumed_labs_done", "assumed_grade_requirements_met", "scope")
@@ -895,15 +904,55 @@ def _situation_notes(session, question) -> dict:
     }
 
 
+# What a refused answer may still do: read or check what the feedback names, then finish.
+_CORRECTIVE_TOOLS = frozenset({
+    "advisor_read_courses", "advisor_read_document", "advisor_read_program", "advisor_search",
+    "advisor_check_preparation", "advisor_plan_terms", "advisor_check_plan",
+    "advisor_courses_unlocked"})
+MAX_CORRECTIVE_CALLS = 3
+# A multi-step question (the router's `multi_step`) is one where a refusal usually
+# means a step is missing, not a slip: it may take more steps to fix it, and one
+# more correction round.
+DEEP_CORRECTIVE_CALLS = 6
+_PLANNING_TOOLS = frozenset({"advisor_plan_terms", "advisor_check_plan"})
+_DEEP_PLANNING_TOOLS = _PLANNING_TOOLS | {"advisor_courses_unlocked", "advisor_check_preparation"}
+
+
+def _corrective_limit(session) -> int:
+    return DEEP_CORRECTIVE_CALLS if getattr(session, "deep", False) else MAX_CORRECTIVE_CALLS
+
+
+def _correction_limit(session) -> int:
+    return 3 if getattr(session, "deep", False) else 2
+
+
+def _planning_tools(session, question) -> frozenset[str]:
+    """The planning tools a narrowed round (record state, read first) still offers.
+
+    A timeline or schedule question keeps plan and check; a multi-step route keeps
+    every tool that computes a step, so the round that asks for state does not
+    take away the step the model was about to compute.
+    """
+    if getattr(session, "deep", False):
+        return _DEEP_PLANNING_TOOLS
+    return _PLANNING_TOOLS if _plans_asked(question) else frozenset()
+
+
 def _round_tools(session, registry, question, *, finishing, state_required, program_required,
-                 read_required, policy_required, continuation_required):
+                 read_required, policy_required, continuation_required, repairing=False):
     """The tools this round offers, and whether the previous round's messages are dropped.
 
     A required step narrows the tools to the ones that take it; a continuation round
     also pins the handle and cursor, and drops older read outputs it supersedes.
     """
     drop_last_round = False
-    tools = tuple(t for t in registry.definitions if not finishing or t.name == "advisor_finish")
+    # A refused answer is told what to fix ("read MATH 221", "search the career
+    # references"); with only advisor_finish left it could not, and gave up instead.
+    corrective = (_CORRECTIVE_TOOLS if repairing
+                  and getattr(session, "corrective_calls", 0) < _corrective_limit(session)
+                  else frozenset())
+    tools = tuple(t for t in registry.definitions
+                  if not finishing or t.name == "advisor_finish" or t.name in corrective)
     # Web search stays on offer through the pacing rounds below while the turn has
     # searches left: a model that asked for it on a "record state or finish" round
     # was refused and answered without it. Once they are used up it is withdrawn.
@@ -915,8 +964,7 @@ def _round_tools(session, registry, question, *, finishing, state_required, prog
         allowed = {"advisor_update_research", "advisor_finish", *web}
         if _requests_preparation(question):
             allowed.add("advisor_check_preparation")
-        if _plans_asked(question):
-            allowed |= {"advisor_plan_terms", "advisor_check_plan"}
+        allowed |= _planning_tools(session, question)
         tools = tuple(t for t in tools if t.name in allowed)
     elif program_required:
         tools = tuple(t for t in tools if t.name in {"advisor_read_program", "advisor_finish"})
@@ -924,7 +972,7 @@ def _round_tools(session, registry, question, *, finishing, state_required, prog
         tools = tuple(t for t in tools if t.name in {
             "advisor_read_program", "advisor_read_document", "advisor_read_courses", "advisor_recall",
             "advisor_read_conversation", "advisor_finish", *web,
-            *(("advisor_plan_terms", "advisor_check_plan") if _plans_asked(question) else ())})
+            *_planning_tools(session, question)})
     if policy_required:
         pending = getattr(session, "pending_policy_reads", ())
         tools = tuple(t for t in tools if t.name in {"advisor_read_document", "advisor_finish"})
@@ -1088,7 +1136,7 @@ class ResearchController:
             if format_slip and format_slips < _FORMAT_SLIP_ALLOWANCE:
                 format_slips += 1
                 return True
-            if corrections_used >= 2:
+            if corrections_used >= _correction_limit(session):
                 return False
             corrections_used += 1
             return True
@@ -1101,6 +1149,9 @@ class ResearchController:
         truncations = 0
         retry_truncated = False
         repairing = False
+        # Corrective tools follow a refused answer's content ("read MATH 221"), never a
+        # truncated or malformed reply, whose fix is a shorter, well-formed finish.
+        correctable = False
         hint = ""
         # Small configured budgets still get a research action before finishing;
         # the ordinary budget reserves a proposal and both correction attempts.
@@ -1179,11 +1230,28 @@ class ResearchController:
             if retry_truncated:
                 round_hint = (round_hint + " " + _TRUNCATED_RETRY_NOTE).strip()
                 retry_truncated = False
-            request, user = self.request(session, registry, question, history_context,
-                                         last_round, round_hint, finishing, state_required=state_required,
-                                         read_required=read_required, program_required=program_required,
-                                         continuation_required=continuation_required,
-                                         policy_required=policy_required)
+            can_correct = (repairing and correctable and not answer_in_hand
+                           and status.remaining_calls > 3
+                           and status.remaining_seconds > _FINISH_RESERVE_SECONDS
+                           and tools_used < settings.research_max_tool_calls - 1)
+            try:
+                request, user = self.request(
+                    session, registry, question, history_context, last_round, round_hint,
+                    finishing, state_required=state_required, read_required=read_required,
+                    program_required=program_required,
+                    continuation_required=continuation_required,
+                    policy_required=policy_required, repairing=can_correct)
+            except ToolConversationError as exc:
+                # The corrective tools' schemas did not fit beside a long conversation:
+                # a finish-only correction still can, as it always could.
+                if not can_correct or str(exc) != CONTEXT_TOO_LONG:
+                    raise
+                can_correct = False
+                request, user = self.request(
+                    session, registry, question, history_context, last_round, round_hint,
+                    finishing, state_required=state_required, read_required=read_required,
+                    program_required=program_required,
+                    continuation_required=continuation_required, policy_required=policy_required)
             request = _with_retry_allowance(request, truncations, settings)
             # Reserve an actual serialized final request/output allowance using the
             # same estimator as operation.prepare. Research gets no hidden budget.
@@ -1191,10 +1259,22 @@ class ResearchController:
             # The allowance request can fit more evidence because its tool schema
             # is smaller. Only evidence in the actual request authorizes a finish.
             final_allowance = 3 * (estimate_prompt_reservation(final_request) + request.max_output_tokens)
+            if can_correct and status.remaining_tokens < (
+                    estimate_prompt_reservation(request) + request.max_output_tokens + final_allowance):
+                # A corrective round must leave the budget a finish: past that, a correction
+                # is finish-only, as it always was, and never a failed turn.
+                can_correct = False
+                request, user = self.request(
+                    session, registry, question, history_context, last_round, round_hint,
+                    finishing, state_required=state_required, read_required=read_required,
+                    program_required=program_required,
+                    continuation_required=continuation_required, policy_required=policy_required)
+                request = _with_retry_allowance(request, truncations, settings)
             if not finishing and status.remaining_tokens < (
                     estimate_prompt_reservation(request) + request.max_output_tokens + final_allowance):
                 limited = True
                 finishing = True
+                can_correct = False
                 request, user = self.request(session, registry, question, history_context,
                                              [], "Budget requires finishing now.", True)
                 request = _with_retry_allowance(request, truncations, settings)
@@ -1258,6 +1338,7 @@ class ResearchController:
                 if not spend_correction(format_slip=True):
                     raise ToolConversationError("research must finish with one valid advisor_finish call")
                 repairing = (finishing or terminal or not result.tool_calls) and not continuation_required
+                correctable = False
                 # Name the slip: told only "use the advertised tools", a model resent the same
                 # unoffered call on every correction (0/10 replays of a captured round); told
                 # which call was wrong and what the round offers, it finished (10/10).
@@ -1306,13 +1387,18 @@ class ResearchController:
                 elif cacheable and identity in argument_cache:
                     output = argument_cache[identity]
                     replayed = True
-                elif call.name != "advisor_finish" and tools_used >= nonterminal_limit:
+                elif (call.name != "advisor_finish" and tools_used >= nonterminal_limit
+                      and not (can_correct and call.name in _CORRECTIVE_TOOLS
+                               and getattr(session, "corrective_calls", 0)
+                               < _corrective_limit(session))):
                     output = json.dumps({"status": "incomplete", "limitations": [
                         "Tool budget reserved for finalization; this action was not executed. Finish next."]})
                 else:
                     if tools_used >= settings.research_max_tool_calls:
                         raise ToolConversationError("research tool execution limit reached")
                     session.execution_id = uuid5(session.run.run_id, call.id)
+                    if repairing and call.name in _CORRECTIVE_TOOLS:
+                        session.corrective_calls = getattr(session, "corrective_calls", 0) + 1
                     if call.name == "advisor_compare_mentions":
                         on_progress({"stage": "comparing"})
                     output, ran = executor._invoke(call, registry=registry,
@@ -1372,6 +1458,7 @@ class ResearchController:
                                 format_slip=bool(accepted.get("data", {}).get("schema_error"))):
                             raise ToolConversationError("final decision failed its bounded correction")
                         repairing = True
+                        correctable = not accepted.get("data", {}).get("schema_error")
                         hint = _finish_repair_hint(output, session.state)
                         break
                     cited = {eid for block in session.decision.blocks for eid in block.evidence_ids}
@@ -1416,7 +1503,7 @@ class ResearchController:
 
     def request(self, session, registry, question, history, last_round, hint, finishing, *,
                 state_required=False, read_required=False, program_required=False,
-                continuation_required=False, policy_required=False):
+                continuation_required=False, policy_required=False, repairing=False):
         settings = session.settings
         records = {e.evidence_id: e for e in session.store.evidence(session.run.run_id)}
         if finishing:
@@ -1451,6 +1538,11 @@ class ResearchController:
                    if (plans := list(getattr(session, "term_plans", {}).values())[-2:]) else {}),
                 **({"executed_plan_checks": [_plan_check_summary(check) for check in checks]}
                    if (checks := list(getattr(session, "plan_checks", {}).values())[-3:]) else {}),
+                **({"executed_reachability": [
+                    {key: found[key] for key in ("completed_codes", "needs_code", "subject",
+                                                 "levels", "counts", "courses") if key in found}
+                    for found in unlocks]}
+                   if (unlocks := getattr(session, "unlock_results", [])[-2:]) else {}),
                 **_situation_notes(session, question),
                 "omitted_evidence_ids": [],
                 "remaining_limits": session.remaining_limits,
@@ -1466,7 +1558,8 @@ class ResearchController:
         tools, drop_last_round = _round_tools(
             session, registry, question, finishing=finishing, state_required=state_required,
             program_required=program_required, read_required=read_required,
-            policy_required=policy_required, continuation_required=continuation_required)
+            policy_required=policy_required, continuation_required=continuation_required,
+            repairing=repairing)
         if drop_last_round:
             last_round = []
         if empty_scope:
@@ -1538,6 +1631,9 @@ class ResearchController:
             needed |= {eid for plan in base.get("executed_term_plans", ())
                        for eid in (*plan["chain_evidence_ids"],
                                    *plan["program_line_evidence_ids"][:4])}
+            for found in base.get("executed_reachability", ()):
+                needed |= {row["evidence_id"] for row in found["courses"][:12]
+                           if row.get("evidence_id")}
             for check in base.get("executed_plan_checks", ()):
                 broken = {course["code"] for term in check["terms"] for course in term["courses"]
                           if course.get("problems")}

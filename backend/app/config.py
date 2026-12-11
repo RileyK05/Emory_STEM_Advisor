@@ -223,8 +223,8 @@ class Settings:
     # dropped. Research alone gives up greedy reproducibility for this.
     research_reasoning_effort: str | None = "medium"
     research_operation_timeout_seconds: float = 360.0
-    research_operation_token_budget: int = 210_000
-    research_max_prompt_bytes: int = 52_000
+    research_operation_token_budget: int = 250_000
+    research_max_prompt_bytes: int = 64_000
     # Reasoning models spend most of this on hidden deliberation: a structured
     # state update or final answer routinely takes 5,000 to 9,000 tokens.
     research_max_output_tokens: int = 10_240
@@ -565,8 +565,8 @@ def load_settings() -> Settings:
         research_max_tool_calls=_int("RESEARCH_MAX_TOOL_CALLS", 14),
         research_reasoning_effort=os.environ.get("RESEARCH_REASONING_EFFORT", "medium") or None,
         research_operation_timeout_seconds=_float("RESEARCH_OPERATION_TIMEOUT_SECONDS", 360),
-        research_operation_token_budget=_int("RESEARCH_OPERATION_TOKEN_BUDGET", 210_000),
-        research_max_prompt_bytes=_int("RESEARCH_MAX_PROMPT_BYTES", 52_000),
+        research_operation_token_budget=_int("RESEARCH_OPERATION_TOKEN_BUDGET", 250_000),
+        research_max_prompt_bytes=_int("RESEARCH_MAX_PROMPT_BYTES", 64_000),
         research_max_output_tokens=_int("RESEARCH_MAX_OUTPUT_TOKENS", 10_240),
         research_truncation_max_output_tokens=_int("RESEARCH_TRUNCATION_MAX_OUTPUT_TOKENS", 16_384),
         research_advice_reasoning_effort=(

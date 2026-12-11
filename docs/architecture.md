@@ -1517,8 +1517,11 @@ Out-of-scope and unknown identifiers both raise `NotInScope`.
   block that asserts program inclusion must name only course codes present in
   its cited evidence or in cited program requirement text; an absent code is
   rejected rather than published as degree inclusion. An entry/starting-point
-  claim must cite the named course's record; if that record lists a prerequisite,
-  the claim is rejected unless the prerequisite is stated first.
+  claim must cite the named course's record; if that record states a prerequisite
+  (an exclusion such as "students completing MATH 119 cannot enroll" and a campus
+  equivalent are not prerequisites), the claim is rejected unless it is stated first.
+  A credit or hour number the student wrote, or the load a plan or check used, may
+  be repeated without a passage that states it.
 
 Runs are workspace-private: another workspace reads them as not found. Backups
 are a full logical dump and include these tables. An owner deletion removes
@@ -1615,8 +1618,26 @@ scope/provider/tool/prompt fingerprint. Changed arguments on a reused call ID
 fail closed. Identical read/discovery calls can reuse their result within the
 run. Research limits (`RESEARCH_*`) bound one persisted operation; prompt bounds include tool schemas. The controller reserves
 final-call capacity for a final proposal and up to two corrections within the
-original budget. A rejected proposal forces a finish-only round with its
-validation feedback; the rejected proposal and matching tool result stay
+original budget. A rejected proposal starts a correction round with its
+validation feedback. That round offers `advisor_finish` and, while the budget
+allows, the read and check tools the feedback may ask for (read courses, documents
+or programs, search, the preparation check, term plans, schedule checks,
+`advisor_courses_unlocked`), up to three such calls a turn and always leaving room
+to finish: a model told "read MATH 221" or "search the career references" with
+only `advisor_finish` left could not comply, and gave up. Corrective tools follow
+only a refusal of the answer's content, never a truncated or malformed reply, and
+only while the token budget still leaves a finish; when their schemas would not
+fit the prompt bound or the budget, the round is finish-only. Before validation
+the server cites, on the model's behalf, the record of each course a fact or
+judgment names when the request supplied it (the same checks still apply), maps
+`outcome: "partial"` to an information answer, and rewords the planner's name.
+When the corrections run out, the salvaged reply leads with what the
+deterministic tools computed (a term plan's verdict and chain, a student
+schedule's problems, what a course is required for), written by the server and
+cited to their records, so the computed answer is never lost to a citation slip.
+`RESEARCH_MAX_PROMPT_BYTES` is 64,000 (tool schemas and the system prompt are
+about 38 KB of it) and `RESEARCH_OPERATION_TOKEN_BUDGET` 250,000, so evidence keeps
+its room as tools are added. The rejected proposal and matching tool result stay
 together in the correction context when the prompt bound permits, while old read
 rounds are still dropped. A whole JSON terminal decision (optionally fenced) may
 supply the missing tool-call envelope, then passes through the same ledger,
@@ -1688,11 +1709,32 @@ The question router (`generation/question_router.py`, see
 `docs/plans/question-router.md`) runs before research: a decision model scores
 fixed questions from `configs/question_router.toml`, fixed rules run beside it,
 and code turns the result into kinds, signals and a distress tier. A signal
-(`torn`, `wants_pick`, `outside_view`, `pushback`) changes how a turn is handled
-and not which records it must use: a torn student gets options and a question, a
-student who asks for the pick gets it, a turn that needs knowledge from outside
-Emory may search the web, and a disputed reply is re-read instead of repeated
-(`PUSHBACK_NOTE`). With the decision model off (`DECISION_MODEL_ENABLED=false`,
+(`torn`, `wants_pick`, `outside_view`, `pushback`, `multi_step`) changes how a
+turn is handled and not which records it must use: a torn student gets options
+and a question, a student who asks for the pick gets it, a turn that needs
+knowledge from outside Emory may search the web, a disputed reply is re-read
+instead of repeated (`PUSHBACK_NOTE`), and a question whose answer is a chain of
+computed steps gets room to compute them.
+
+`multi_step` (2026-12-11) is the decision model's reading that a good answer has
+to work through connected steps about the student's own semesters (a timeline,
+a what-if such as failing or dropping a course or adding a minor, a term away, a
+schedule to check, what a course opens) rather than look up one fact or give
+one pick. Its threshold is low (0.4): a miss leaves a planning question in the
+ordinary budget, where it ran out of rounds, and a false hit only spends more
+time on a lookup. With no model, `multi_step_words` reads it from the timeline,
+term-away and schedule readers in `student_request` plus a what-if word list.
+Code enforces what it changes (`needs_steps`): the turn gets the advice budget
+(`query_service.research_budget`); the planning tools (`advisor_plan_terms`,
+`advisor_check_plan`, `advisor_courses_unlocked`, `advisor_check_preparation`)
+stay on offer in a round narrowed to recording state or reading
+(`research_controller._planning_tools`), so a pacing round cannot take away the
+step the model was about to compute; and a refused answer may make up to six
+corrective calls (`DEEP_CORRECTIVE_CALLS`, three otherwise) across three
+correction rounds (two otherwise), because on such a question a refusal usually
+means a missing step, not a slip. `MULTI_STEP_NOTE` tells the model to split the
+question into parts, settle each with the tool that computes it, and treat a
+what-if as a second plan or check, never an estimate. With the decision model off (`DECISION_MODEL_ENABLED=false`,
 or no `DECISION_MODEL_ID`) or failing, `rule_reading` gives the same route from
 word lists alone, less accurately; `scripts.manual.router_eval --rules` measures
 the gap on the same cases. The kind sets the
@@ -1966,6 +2008,11 @@ longest prerequisite chain with its course records as evidence, and what each
 first-term course builds on. It covers only the programs' courses: not general
 education, the College's total hours, AP or transfer credit, or summer terms.
 
+A program title counts as named only when its words sit close together in the
+question ("CS BS ... add a math minor" names Computer Science (BS) and Mathematics
+(Minor), not Mathematics and Computer Science (BS)); a subject before a course
+number ("MATH 111") names a course, not a program.
+
 A question that asks this and names a program gets the plan as a prefetched
 call before round one (`ResearchSession.term_plan_call`), so the model starts
 from the laid-out terms. A program named without a degree is read as a major
@@ -1974,6 +2021,24 @@ a program for such a question and no plan has run, the server runs one
 (`ensure_term_plan`). `answer_checks.course_claims.term_plan_problems` then
 requires the reply to cite the plan's records and, when it does not fit, to say
 how many semesters it needs.
+
+A term away (study abroad, a semester off, a co-op; 2026-12-11) is a term in
+the calendar with no Emory courses: `advisor_plan_terms` takes `away_terms`,
+numbered like the plan's terms (1 is the next term), and `pack_terms` leaves
+those terms empty, so the chain waits and `minimum_terms` counts calendar terms.
+When the model passes none, code reads them from the question
+(`student_request.away_terms_from_text`): a term named near a word for being
+away ("abroad junior spring", "a semester off next fall", "spring 2028"), placed
+from the student's stated year ("I'm a sophomore"; "rising" moves term 1 to the
+next year) and the first planned term. A class-year term with no stated year is
+not guessed: the model asks. "Graduate on time" with a stated year sets the
+terms tested to the terms left through senior spring (`on_time_terms`). The
+result adds `without_away` (the same plan with every term on campus) and
+`delayed_by_away` (each course that moved later, and `offered_only` when it runs
+only in the season the student is away). Credit earned away counts toward no
+named course here; the reply says the program decides and searches the
+study-abroad policy for the rules. Such a question also gets the prefetched plan
+(`asks_term_away`), and salvage states the verdict with the away term named.
 
 ### Schedule checks: the model's planning workspace
 
@@ -2019,6 +2084,28 @@ schedule a reply lays out with term labels ("Fall: ...", "Spring with ...",
 student's own schedule or a term plan's layout. A schedule that breaks refuses
 the reply with each course's problem; one that passes stands. So no
 term-by-term schedule reaches a student without passing the graph.
+
+### Reachability: "what can I take now?"
+
+`advisor_courses_unlocked` reads the graph in reverse. From the courses a student
+finished, `sequence.reachable_courses` marks each course of a subject and level
+range as open (with the finished courses its route uses), one course away,
+further, or waiting on a condition, always on the route closest to done. With
+`needs_code` it lists every current course whose requisites name that course
+(`research_courses_with_requisite`) and whether every route needs it or another
+route avoids it; a same-number variant (MATH 112Z, MATH_OX 112) counts as the
+course. That answers "what does failing MATH 112 delay?" and "which upper-level CS
+courses can I take without CS 255?" from the graph instead of from memory.
+
+A written-out schedule whose first term needs courses it never takes gets a second
+verdict, `if_already_taken`: the same check with those counted as done, so the
+reply can say "if you took CS 170, CS 171 and MATH 111, only CS 350 is a problem".
+A gap in a later term stays a problem. "Which is faster, the BA or the BS?" plans
+each program on its own (`asked=compare`). A double major lets one program's
+courses meet the other's field slots ("six to nine courses in a substantive
+field"), and a block of suggested electives ("Areas of Specialization / students
+might consider ...") is a menu, not more requirements, up to the next notes
+heading, under which only counted lines can be requirements.
 
 ### Comparisons
 

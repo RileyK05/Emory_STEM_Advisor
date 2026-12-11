@@ -1808,7 +1808,8 @@ def test_research_answers_progressively_and_persists_its_decision(
         "exact_evidence_untrusted"]) <= settings.research_max_prompt_bytes for r in provider.requests)
 
 
-@pytest.mark.parametrize("correction", ["inactive_evidence", "artifact_from_words"])
+@pytest.mark.parametrize("correction", ["inactive_evidence", "artifact_from_words",
+                                        "read_after_refusal"])
 def test_research_allows_a_bounded_finish_correction(
         db, collection, tmp_path, monkeypatch, correction):
     from app.api.query_service import query_response
@@ -1848,6 +1849,34 @@ def test_research_allows_a_bounded_finish_correction(
         assert not any(step["action_kind"] == "rejected_finish" for step in steps)
         assert response.research.artifact.kind == "document"
         assert "Computer Science BS" in response.research.artifact.brief
+        assert response.answer
+        return
+
+    if correction == "read_after_refusal":
+        offered = []
+
+        def refused_then_read(context, index, request):
+            offered.append({tool.name for tool in request.tools})
+            if index == 0:
+                return [ToolCall("bad-finish", "advisor_finish", {"decision": {
+                    "outcome": "information", "completeness": "complete", "blocks": [{
+                        "kind": "fact", "text": "ECON 201 needs ECON 101.",
+                        "evidence_ids": ["e9"]}]}})]
+            if index == 1:
+                return [ToolCall("fix-read", "advisor_read_courses", {"course_codes": ["ECON 201"]})]
+            return [ToolCall("correction", "advisor_finish", {"decision": {
+                "outcome": "clarification", "completeness": "complete", "blocks": [{
+                    "kind": "question", "text": "Which economics course are you asking about?"}]}})]
+        provider = _research_provider(monkeypatch, refused_then_read)
+        response = query_response(QueryRequest(query="What does ECON 201 need?",
+            collectionId=collection_name(db, collection)), db, settings, lenient_config(),
+            FakeEmbedder(8), provider)
+        # A refused answer may read what it lacks before finishing again, instead of
+        # being left with only advisor_finish.
+        assert "advisor_read_courses" in offered[1] and "advisor_finish" in offered[1]
+        kinds = [s["action_kind"] for s in ResearchStore(db, "development").steps(
+            UUID(response.research.runId))]
+        assert kinds.index("read_courses") > kinds.index("rejected_finish")
         assert response.answer
         return
 

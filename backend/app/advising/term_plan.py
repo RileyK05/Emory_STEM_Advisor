@@ -88,6 +88,18 @@ _MENU = re.compile(r"\b(?:following|from|among|such\s+as|e\.g\.|includ\w*|option
 # A section for some students only ("Students who earn credit for CHEM 150 through
 # the AP or IB exams may either") is another path, not part of everyone's plan.
 _CONDITIONAL_SECTION = re.compile(r"\b(?:students?|who|if|ap|ib|transfer)\b", re.IGNORECASE)
+# "Areas of Specialization / Students might consider choosing their electives to fit
+# one of the following": a menu of suggestions, not more requirements. It runs to the
+# next notes heading.
+_SUGGESTION_HEADING = re.compile(
+    r"^\s*(?:areas?\s+of\s+(?:specialization|emphasis|interest|focus)|suggested\b|optional\b|"
+    r"sample\s+(?:plans?|schedules?|sequences?)|recommended\s+(?:sequences?|plans?|pathways?))",
+    re.IGNORECASE)
+_SUGGESTION_SENTENCE = re.compile(
+    r"\b(?:might|may|could)\s+(?:consider|wish)\b[^.]{0,80}\b(?:electives?|courses?)\b"
+    r"[^.]{0,40}\bto\s+fit\b", re.IGNORECASE)
+_BLOCK_END = re.compile(r"^\s*(?:additional\s+information|notes?|footnotes?|honors)\b",
+                        re.IGNORECASE)
 _ENUMERATOR = re.compile(r"(?:^|\s)(?=[A-H]\.\s+[A-Z])")
 _LEADING_COUNT = re.compile(rf"^\s*{_COUNT}\b[^:.;]{{0,60}}[:]", re.IGNORECASE)
 _PREREQUISITE_ASIDE = re.compile(r"\([^()]*\bprerequisites?\b[^()]*\)", re.IGNORECASE)
@@ -303,6 +315,32 @@ def _clause_routes(clause: str, exists) -> list[list[str]]:
     return [route for route in routes if route] or []
 
 
+def _without_suggestions(lines: Sequence[PlanLine]) -> list[PlanLine]:
+    """Drop a block of suggested courses: a heading or sentence that offers them, to the
+    next notes heading. Only a short heading with no courses, or a sentence that says
+    the electives may be chosen to fit, starts one. Under a notes heading ("Additional
+    Information") only a counted line can still be a requirement: the rest are notes
+    that name courses ("ECON 101 and 112 are prerequisites ..."), and read as a
+    requirement list they look like a second track."""
+    kept: list[PlanLine] = []
+    skipping = False
+    notes = False
+    for line in lines:
+        text = (line.text or "").strip()
+        heading = line.choose is None and not line.codes and len(text) <= 60
+        if heading and _BLOCK_END.search(text):
+            skipping, notes = False, True
+            continue
+        if skipping or (notes and line.choose is None):
+            continue
+        if (heading and _SUGGESTION_HEADING.search(text)) or (
+                line.choose is None and _SUGGESTION_SENTENCE.search(text)):
+            skipping = True
+            continue
+        kept.append(line)
+    return kept
+
+
 def program_picks(lines: Iterable[PlanLine], exists: Callable[[str], bool],
                   prefer: Sequence[str] = (), *, track: str | None = None,
                   track_text: str = "") -> ProgramPicks:
@@ -312,8 +350,8 @@ def program_picks(lines: Iterable[PlanLine], exists: Callable[[str], bool],
     student already did or asked about first, then the line's own order. A list of
     more than three courses with no count and no "and" is a menu, not a requirement.
     """
-    lines = [line for line in lines
-             if not (line.section and _CONDITIONAL_SECTION.search(line.section))]
+    lines = _without_suggestions([line for line in lines
+                                  if not (line.section and _CONDITIONAL_SECTION.search(line.section))])
     tracks = program_tracks(lines)
     chosen = track if track in tracks else choose_track(tracks, track_text)
     lines = [line for line in lines if not tracks or line.section not in tracks
@@ -486,18 +524,21 @@ def fit_terms(plan: SequencePlan, *, asked_terms: int, placeholders: Sequence[st
               credits: Mapping[str, float] | None = None,
               seasons: Mapping[str, frozenset[str]] | None = None,
               completed: Sequence[str] = (), max_credits: float = 16.0, max_courses: int = 5,
-              first_season: str = "Fall") -> TermFit:
+              first_season: str = "Fall", away: Sequence[int] = ()) -> TermFit:
     """Pack the plan into `asked_terms` terms, and find the fewest it needs.
 
     Placeholders join after every staged course, so they fill spare room without
     pushing a named course later; they carry no prerequisites because none are known.
+    `away` lists 1-based terms the student spends away: they count toward the
+    calendar, with no courses in them.
     """
     staged = {code for stage in plan.stages for code in stage}
     if placeholders:
         plan = replace(plan, stages=(*plan.stages, tuple(placeholders)))
     options = {"credits": credits, "seasons": seasons, "completed": completed,
                "max_credits": max_credits, "max_courses": max_courses,
-               "first_season": first_season}
+               "first_season": first_season,
+               "away": frozenset(term - 1 for term in away if term >= 1)}
     asked = pack_terms(plan, max_terms=max(1, asked_terms), **options)
     widest = pack_terms(plan, max_terms=MAX_PLAN_TERMS, **options)
     minimum = None if widest.unscheduled else len(widest.terms)
